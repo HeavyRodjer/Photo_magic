@@ -7,6 +7,9 @@ export interface Tex {
   fbo?: WebGLFramebuffer;
 }
 
+/** Pixels on their way from the GPU */
+export interface Reading { buf: WebGLBuffer; sync: WebGLSync | null; w: number; h: number; tries: number }
+
 type UniformValue = number | boolean | readonly number[] | Tex | { lut: WebGLTexture };
 
 export interface Program {
@@ -194,6 +197,35 @@ export class Gl {
     else gl.viewport(0, 0, dst?.w ?? this.canvas.width, dst?.h ?? this.canvas.height);
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /** Starts reading the pixels of a target; the page does not wait for the GPU. `pixels()` has them a frame or two later */
+  read(t: Tex): Reading {
+    const { gl } = this, buf = gl.createBuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo!);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, t.w * t.h * 4, gl.STREAM_READ);
+    gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    return { buf, sync, w: t.w, h: t.h, tries: 0 };
+  }
+  /** null while the GPU is still busy with it. WebKit sometimes never says that it is done, so the 20th time it is read anyway */
+  pixels(r: Reading): Uint8ClampedArray<ArrayBuffer> | null {
+    const { gl } = this, { buf, sync, w, h } = r;
+    if (sync && ++r.tries < 20 && gl.clientWaitSync(sync, gl.SYNC_FLUSH_COMMANDS_BIT, 0) === gl.TIMEOUT_EXPIRED) return null;
+    const px = new Uint8ClampedArray(w * h * 4);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buf);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    this.drop({ buf, sync });
+    return px;
+  }
+  drop(r: Pick<Reading, 'buf' | 'sync'> | null) {
+    if (!r) return;
+    this.gl.deleteBuffer(r.buf);
+    this.gl.deleteSync(r.sync);
   }
 
   dispose() {

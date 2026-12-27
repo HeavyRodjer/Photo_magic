@@ -10,7 +10,8 @@ import { findGhosts } from './ghosts';
 import { PhotoEngine } from './photoEngine';
 import { findRays, foggy } from './rays';
 import { findLit } from './lit';
-import { lampsIn, smearIn } from './smear';
+import { mirrored } from './mirror';
+import { lampsIn, lampsOf, smearIn } from './smear';
 import { findStreaks, findThreads, findWeak, StreakFinder } from './streaks';
 
 export const PROXY = 2048;
@@ -235,7 +236,7 @@ export class PhotoSession {
         this.flare = analyseFlare(this.eraser.image, e.flare);
         this.flareKey = key;
         // A smeared lens draws broad streaks, and those are erased already: a few leftover "rays" there are wires and beams
-        if (e.erase.some((o) => 'auto' in o && o.kind !== 'smear') && this.flare.rays.length < 6) this.flare.rays = [];
+        if (e.erase.some((o) => 'auto' in o && o.kind !== 'smear' && o.kind !== 'spot') && this.flare.rays.length < 6) this.flare.rays = [];
       }
       if (pushed.flare !== key) {
         engine.setFlare(this.flare, this.eraser.image);
@@ -306,11 +307,13 @@ export class PhotoSession {
     if (this.gone.signal.aborted) return found;
     // Last, what the viewfinder saw and the search did not. A photo from elsewhere is looked at in the same way when the search has found nothing
     const smear = e.flare.smear ?? (found.length || e.flare.held ? [] : smearIn(this.lin, this.people));
-    if (!smear.length) return found;
-    const op: EraseOp = { kind: 'smear', th: smear, far, auto: true };
-    await this.eraser.prepare((this.lastErase = [...e.erase, ...found, op]));
+    const { w, h } = this.lin, D = Math.max(w, h), have = found.flatMap((o) => (o.kind === 'spot' ? [o] : [])), more: EraseOp[] = smear.length ? [{ kind: 'smear', th: smear, far, auto: true }] : [];
+    // Copies of the lamps between the lenses need no streaks
+    for (const s of mirrored(this.lin, lampsOf(this.lin))) if (this.people[(s.y | 0) * w + (s.x | 0)] < 9 && !have.some((o) => Math.hypot(o.at[0] * w - s.x, o.at[1] * h - s.y) < o.r * D + s.r)) more.push({ kind: 'spot', at: [s.x / w, s.y / h], r: s.r / D, auto: true, plain: true });
+    if (!more.length) return found;
+    await this.eraser.prepare((this.lastErase = [...e.erase, ...found, ...more]));
     this.eraseRev++;
-    return [...found, op];
+    return [...found, ...more];
   }
   private async search(e: Edits) {
     await this.peopleSoon();

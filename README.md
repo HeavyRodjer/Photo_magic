@@ -59,7 +59,7 @@ It is a static site: any host works (Cloudflare Pages, Vercel, Netlify). Build c
 
 ## Browser limits
 
-- **Viewfinder:** the live picture loses the straight streaks that a smeared lens draws from lamps. Streaks of the sun, and faint or rainbow-coloured rests, go after the shot. The round glow around a lamp stays.
+- **Viewfinder:** the live picture loses the straight streaks that a smeared lens draws from lamps. Streaks of the sun, and faint or rainbow-coloured rests, go after the shot. The round glow around a lamp stays. The search runs beside the picture in a worker, so the viewfinder does not wait for it. Small mirror copies of lamps go too, once the camera has moved a little.
 - **iPhone:** Safari does not let a web page control ISO, shutter speed or exposure. Exposure and white balance are applied to the picture instead, and a shot is taken from the video stream.
 - **Storage:** photos live in the browser. Safari can clear the data of a site that has not been used for 7 days, so install the app and save finished photos to the gallery.
 - **Video:** a clip records the viewfinder, with its quick cleaning only. Clips are not stored in the app's library.

@@ -1,4 +1,5 @@
 import { findLights, type Lin } from './analysis';
+import { Copies, type Lamp } from './mirror';
 
 // Streaks of a smeared lens for the live viewfinder. A smear draws every lamp out in the same direction and to both sides, so
 // a few lamps (or a few frames) prove the direction, and then the light along it is measured anew in every frame at each lamp
@@ -323,6 +324,8 @@ export class LensLight {
   private trails: Trail[] = [];
   /** Streaks that come from lamps outside the zoomed part, for the photo */
   far: Far[] = [];
+  /** Small copies of the lamps on the other side of the middle */
+  readonly copies = new Copies();
   private next = 0;
   private last = 0;
   private w = 0;
@@ -356,6 +359,9 @@ export class LensLight {
       const b = moved.get(key);
       return b ? [{ ...t, x: b.x, y: b.y }] : [];
     });
+    const there = [...moved.values()].filter(Boolean).length;
+    if (there * 2 < moved.size) this.next = now; // the picture went too far since the last frame: looked for at once
+    this.copies.update(img, f.bulbs, now >= this.next);
     if (now >= this.next) {
       const all = whole ? new Frame(whole()) : f, seen = all.drifts().filter((d) => d.sure > 0.1), left = [...seen], first = !this.known.length;
       for (const k of this.known) {
@@ -406,6 +412,8 @@ function shrink(img: Lin): Lin & { k: number } {
   for (let i = 0; i < d.length; i++) d[i] /= n[(i / 3) | 0];
   return { w, h, d, k };
 }
+/** The lamps of a photo, in its own pixels */
+export const lampsOf = (img: Lin): Lamp[] => { const s = shrink(img); return new Frame(s).bulbs.map((b) => ({ x: b.x * s.k, y: b.y * s.k, r: b.r * s.k })); };
 /** How much of a photo with lamps this is, 0..1 */
 export const lampsIn = (img: Lin) => new Frame(shrink(img)).any;
 /** Directions of a smeared lens in a photo the viewfinder has not seen; none when much of that light lies on people */

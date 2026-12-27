@@ -1,6 +1,7 @@
 import type { Lin } from './analysis';
 import { rest } from './pace';
 import type { EraseOp } from './params';
+import { speckLight } from './mirror';
 import { patchFill } from './patch';
 import { withoutRay } from './rays';
 import { settle } from './settle';
@@ -980,9 +981,16 @@ export class Eraser {
     }
   }
   private spot(op: Extract<EraseOp, { kind: 'spot' }>) {
-    const { w: W, h: H } = this.cur, r = op.r * Math.max(W, H), cx = op.at[0] * W, cy = op.at[1] * H, R = Math.ceil(r * 1.6);
+    const { w: W, h: H } = this.cur, r = op.r * Math.max(W, H), cx = op.at[0] * W, cy = op.at[1] * H, R = Math.ceil(op.plain ? r * 2.4 + 5 : r * 1.6);
     const x0 = Math.max(0, Math.floor(cx - R)), y0 = Math.max(0, Math.floor(cy - R)), w = Math.min(W, Math.ceil(cx + R)) - x0, h = Math.min(H, Math.ceil(cy + R)) - y0;
     if (w < 6 || h < 6) return;
+    if (op.plain) {
+      const d = this.crop(x0, y0, w, h), light = speckLight({ w, h, d }, [{ x: cx - x0, y: cy - y0, r, up: 0, green: false }]), fill = d.map((v, i) => v - light[i]), lit = (i: number) => light[i * 3] + light[i * 3 + 1] + light[i * 3 + 2] > 0;
+      const loose = Float32Array.from({ length: w * h }, (_, i) => { const o = ((((i / w) | 0) + y0) * W + (i % w) + x0) * 4, A = this.fill[o + 3]; return 1 - A + this.low[o + 3] * A; });
+      // The whole box is written, so that no edge of the map lies beside the speck: the maps are read between their pixels
+      this.write(x0, y0, w, h, new Float32Array(w * h).fill(1), fill, d, (i) => (lit(i) ? Math.min(loose[i], 0.0006 + 0.05 * lum(fill, i * 3)) : loose[i]));
+      return;
+    }
     const d = this.crop(x0, y0, w, h), ring: number[][] = [[]], core = [0, 0, 0], back = [0, 0, 0];
     let n = 0, m0 = 0;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {

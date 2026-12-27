@@ -242,7 +242,7 @@ export class PhotoEngine {
       uPx: [k / src.w, k / src.h], uImg: [(o.full[0] / long) * 1900, (o.full[1] / long) * 1900],
       uGain: gradeGain(q), uTone: [q.highlights / 100, q.shadows / 100, q.whites / 100, q.blacks / 100],
       uContrast: q.contrast / 100, uDehaze: q.dehaze / 100, uClarity: q.clarity / 100, uSharp: q.sharp / 100,
-      uVib: q.vibrance / 100, uSat: q.saturation / 100, uLock: e.lock, uShow: !!o.showMask,
+      uVib: q.vibrance / 100, uSat: q.saturation / 100, uHold: (q.hold ?? 0) / 100, uLock: e.lock, uShow: !!o.showMask,
       uSoft: Math.min(0.8, Math.max(0, q.exposure / 100) * 1.4),
       ...lookUniforms(look, e.look.amount, o.full[0] / o.full[1], this.lut(e.look.id)),
     });

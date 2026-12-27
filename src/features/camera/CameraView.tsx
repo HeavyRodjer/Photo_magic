@@ -160,7 +160,7 @@ export function CameraView() {
       lastTime = v.currentTime;
       const o = opts.current;
       const r = host.getBoundingClientRect(), k = o.video ? 1920 / Math.max(r.width, r.height, 1) : Math.min(window.devicePixelRatio || 1, 1600 / Math.max(r.width, r.height, 1));
-      const w = Math.max(2, Math.round((r.width * k) / 2) * 2), h = Math.max(2, Math.round((r.height * k) / 2) * 2);
+      const n = o.video ? 2 : 1, w = Math.max(2, Math.round((r.width * k) / n) * n), h = Math.max(2, Math.round((r.height * k) / n) * n); // exactly the pixels of the screen, or the browser would blur it; an encoder needs even ones
       if (!o.recording && (canvas.width !== w || canvas.height !== h)) Object.assign(canvas, { width: w, height: h }); // an encoder cannot change its size
       let crop = o.crop;
       if (o.stab) {
@@ -242,7 +242,7 @@ export function CameraView() {
       }
       setBlink((b) => b + 1);
       hold(8000);
-      const { th, far, exposure, whites } = engine.current?.seen ?? { th: [], far: [], exposure: 0, whites: 0 };
+      const { th, far, hold: glow } = engine.current?.seen ?? { th: [], far: [], hold: 0 };
       const shot = await takeStill(video.current!, cam.track.current, s.ratio, digital);
       navigator.vibrate?.(12);
       if (torch) void apply({ torch: (torch = false) });
@@ -253,9 +253,8 @@ export function CameraView() {
       e.grade = { ...ZERO_GRADE, ...softGrade };
       if (s.autoDeflare) {
         // The same as it was seen: without the streaks and held back
-        const to = { exposure: Math.max(-100, e.grade.exposure + exposure), whites };
-        e.flare.held = [{ exposure: e.grade.exposure, whites: 0 }, to];
-        Object.assign(e.grade, to);
+        e.flare.held = [{ hold: 0 }, { hold: glow }];
+        e.grade.hold = glow;
         if (th.length) {
           Object.assign(e.flare, { smear: th, far });
           e.erase = [{ kind: 'smear', th, far, auto: true }];

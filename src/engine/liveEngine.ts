@@ -1,12 +1,9 @@
-import { linFromRgba } from './analysis';
-import { Gl, type Tex } from './gl';
+import { Gl, type Reading, type Tex } from './gl';
 import { LUT_N, lookById, lookUniforms, lutFor } from './look';
 import { gradeGain } from './params';
 import * as S from './shaders';
+import { work, type LensJob, type LensResult } from './lens.worker';
 import { LensLight, SMALL, type Far } from './smear';
-
-/** The same for a phone that is too slow for it */
-const TINY = 384;
 
 export interface LiveOptions {
   /** Crop of the video frame: x, y, w, h (0..1): aspect ratio + digital zoom */
@@ -36,19 +33,48 @@ export class LiveEngine {
   private glowB: Tex | null = null;
   private small: Tex | null = null;
   private luts = new Map<string, WebGLTexture>();
-  private px = new Uint8Array(0);
   private ema: Histogram | null = null;
-  private lens = new LensLight();
-  private tiny: Tex | null = null;
-  private smear: Tex | null = null;
+  private counting: Reading | null = null;
+  /** The search runs in a worker; without one here */
+  private worker: Worker | null = null;
+  private own: LensLight | null = null;
+  private lens: LensResult | null = null;
+  private asked: { time: number; part: Reading | null; all: Reading | null; px: Uint8ClampedArray<ArrayBuffer> | null; whole: Uint8ClampedArray<ArrayBuffer> | null } | null = null;
+  private due = 0;
+  private lamps = 0;
+  private last = 0;
   private streaky = false;
-  private cost = 0;
-  private size = SMALL;
+  /** Copies of lamps in the frame that was searched: x, y, half width, half height */
+  private copies: number[] = [];
   private flat: boolean | null = null;
-  private skip = 0;
+  private turned = false;
+  private smear: Tex | null = null;
+  private tiny: Tex | null = null;
+  private full: Tex | null = null;
+  /** Copies of 128 px: this frame, the one the streaks were found in, the one that is being searched; and their crops */
+  private now: Tex | null = null;
+  private ref: Tex | null = null;
+  private next: Tex | null = null;
+  private at: LiveOptions['crop'] = [0, 0, 1, 1];
+  private nextAt: LiveOptions['crop'] = [0, 0, 1, 1];
+  private move = [0, 0, 1, 1];
+  private cost: Tex | null = null;
+  private best: Tex | null = null;
 
   constructor() {
     this.g = Gl.take({ preserveDrawingBuffer: false });
+    const alone = () => {
+      this.worker?.terminate();
+      this.worker = this.asked = null;
+      this.own = new LensLight();
+    };
+    try {
+      this.worker = new Worker(new URL('./lens.worker.ts', import.meta.url), { type: 'module' });
+      this.worker.onmessage = (e: MessageEvent<LensResult>) => !this.lost && this.found(e.data);
+      this.worker.onerror = alone;
+    } catch {
+      alone();
+    }
   }
   get canvas() {
     return this.g.canvas;
@@ -65,39 +91,81 @@ export class LiveEngine {
   }
 
   /** What the shot needs to look like the viewfinder */
-  get seen(): { th: number[]; far: Far[]; exposure: number; whites: number } {
-    return { th: this.lens.drifts.filter((d) => d.sure > 0.5).map((d) => d.th), far: this.lens.far, ...held(this.lens.lamps) };
+  get seen(): { th: number[]; far: Far[]; hold: number } {
+    return { th: this.lens?.th ?? [], far: this.lens?.far ?? [], hold: held(this.lamps) };
   }
 
-  /** Looks for streaks in the frame; while there are none, a slow phone does it in every second, third... frame */
+  /** The visible part of the frame made small */
+  private shrink(dst: Tex | null, crop: LiveOptions['crop'], vw: number, vh: number) {
+    const { g } = this, cw = crop[2] * vw, ch = crop[3] * vh, k = Math.min(1, SMALL / Math.max(cw, ch)), t = g.ensure(dst, Math.max(1, Math.round(cw * k)), Math.max(1, Math.round(ch * k)), false);
+    g.pass(g.program('shrink', S.SHRINK), t, { uVid: this.vid!, uCrop: crop, uPx: [1 / t.w, 1 / t.h] });
+    return t;
+  }
+  private found(r: LensResult) {
+    if (r.time !== this.asked?.time) return; // too late, it was asked again
+    if (this.busy) this.due = Math.max(this.due, this.last + (this.last - this.asked.time) / 2); // a slow phone rests in between: the found light goes with the picture anyway
+    this.asked = null;
+    this.lens = r;
+    this.streaky = !!r.px && !this.turned; // from before the turn
+    this.copies = this.turned ? [] : r.copies;
+    if (r.px) this.smear = this.g.image(new ImageData(r.px, r.w, r.h), r.w, r.h, this.smear ?? undefined);
+    if (!this.busy) return;
+    [this.ref, this.next] = [this.next, this.ref];
+    this.at = this.nextAt;
+  }
+  /** Something has to go where the picture goes */
+  private get busy() {
+    return this.streaky || this.copies.length > 0;
+  }
+  private ask(job: LensJob) {
+    if (this.own) return this.found(work(this.own, job));
+    this.worker!.postMessage(job, [job.px.buffer, ...(job.whole ? [job.whole.px.buffer] : [])]);
+  }
+
+  /** Looks for streaks beside the page, and finds out how far the picture has moved since the frame that was searched */
   private look(vw: number, vh: number, crop: LiveOptions['crop'], time: number) {
+    const { g, asked } = this;
     if (this.flat !== vw > vh) {
-      if (this.flat !== null) this.lens.turn();
+      if (this.flat !== null) {
+        this.turned = true;
+        this.streaky = false;
+        this.copies = [];
+      }
       this.flat = vw > vh;
     }
-    if (this.skip-- > 0) return;
-    const { g } = this, t0 = performance.now();
-    const copy = (c: LiveOptions['crop']) => {
-      const cw = c[2] * vw, ch = c[3] * vh, k = Math.min(1, this.size / Math.max(cw, ch)), w = Math.max(1, Math.round(cw * k)), h = Math.max(1, Math.round(ch * k)), px = new Uint8ClampedArray(w * h * 4);
-      this.tiny = g.ensure(this.tiny, w, h, false);
-      g.pass(g.program('shrink', S.SHRINK), this.tiny, { uVid: this.vid!, uCrop: c, uPx: [1 / w, 1 / h] });
-      g.gl.readPixels(0, 0, w, h, g.gl.RGBA, g.gl.UNSIGNED_BYTE, px);
-      return { px, w, h };
-    };
-    const { px, w, h } = copy(crop);
-    // Zoomed in, the lamps that show the direction may be outside: it is learned from the whole frame
-    const f = this.lens.update(linFromRgba(px, w, h), time, crop[2] * crop[3] < 0.99 ? () => { const all = copy([0, 0, 1, 1]); return linFromRgba(all.px, all.w, all.h); } : undefined, crop);
-    this.streaky = !!f;
-    if (f) {
-      for (let i = 0; i < w * h; i++) for (let q = 0; q < 3; q++) px[i * 4 + q] = Math.sqrt(f[i * 3 + q]) * 255; // the root keeps faint light exact enough
-      this.smear = g.image(new ImageData(px, w, h), w, h, this.smear ?? undefined);
+    if (asked?.part) {
+      asked.px ??= g.pixels(asked.part);
+      if (asked.all) asked.whole ??= g.pixels(asked.all);
+      if (asked.px && (!asked.all || asked.whole)) {
+        const { part: { w, h }, all, px, whole } = asked;
+        asked.part = null;
+        this.ask({ px, w, h, whole: all ? { px: whole!, w: all.w, h: all.h } : null, crop: this.nextAt, time: asked.time, turned: this.turned });
+        this.turned = false;
+      }
     }
-    this.cost += (performance.now() - t0 - this.cost) * 0.1;
-    if (this.cost > 22 && this.size > TINY) {
-      this.size = TINY;
-      this.cost = 0;
+    const search = time >= this.due && (!this.asked || (!this.asked.part && time > this.asked.time + 3000)); // no answer in 3 s: ask again
+    if (search || this.busy) {
+      const cw = crop[2] * vw, ch = crop[3] * vh, k = 128 / Math.max(cw, ch), w = Math.round(cw * k), h = Math.round(ch * k);
+      this.now = g.ensure(this.now, w, h, false);
+      g.pass(g.program('shrink', S.SHRINK), this.now, { uVid: this.vid!, uCrop: crop, uPx: [1 / w, 1 / h] });
+      if (search) {
+        this.tiny = this.shrink(this.tiny, crop, vw, vh);
+        this.next = g.ensure(this.next, w, h, false);
+        g.pass(g.program('copy', S.COPY), this.next, { uTex: this.now });
+        this.nextAt = crop;
+        this.asked = { time, part: g.read(this.tiny), all: null, px: null, whole: null };
+        // Zoomed in, the lamps that show the direction may be outside: it is learned from the whole frame
+        if (crop[2] * crop[3] < 0.99) this.asked.all = g.read((this.full = this.shrink(this.full, [0, 0, 1, 1], vw, vh)));
+        this.due = time + (this.own ? 500 : this.busy ? 60 : 160); // without a worker the picture waits for it; while nothing is proven, `LensLight` searches every 160 ms
+      }
     }
-    this.skip = f ? 0 : Math.min(5, Math.floor(this.cost / 14)); // light of an older frame would lie beside its streak
+    if (!this.busy && (this.best || !this.now)) return; // once at the start as well: compiling at the first streak would hold the picture
+    const { at } = this, ref = this.ref ?? this.now!;
+    this.move = [(crop[0] - at[0]) / at[2], (crop[1] - at[1]) / at[3], crop[2] / at[2], crop[3] / at[3]];
+    this.cost = g.ensure(this.cost, S.SHIFTS, S.SHIFTS);
+    this.best = g.ensure(this.best, 1, 1);
+    g.pass(g.program('shift', S.SHIFT), this.cost, { uNow: this.now!, uRef: ref, uPx: [1 / ref.w, 1 / ref.h], uMove: this.move });
+    g.pass(g.program('best', S.BEST), this.best, { uCost: this.cost });
   }
 
   draw(video: HTMLVideoElement, o: LiveOptions, time: number, wantHistogram: boolean): Histogram | null {
@@ -106,7 +174,9 @@ export class LiveEngine {
     if (!vw || !vh || this.lost) return null;
     this.vid = g.image(video, vw, vh, this.vid ?? undefined);
     if (o.clean) this.look(vw, vh, o.crop, time);
-    const look = lookById(o.look), hold = held(o.clean ? this.lens.lamps : 0), gain = gradeGain({ ...o, exposure: Math.max(-100, o.exposure + hold.exposure) });
+    this.lamps += ((o.clean ? (this.lens?.lamps ?? 0) : 0) - this.lamps) * (1 - Math.exp((this.last - time) / 250)); // between two searches it changes evenly
+    this.last = time;
+    const look = lookById(o.look), hold = held(this.lamps), gain = gradeGain(o);
     const gw = 160, gh = Math.max(1, Math.round((160 * vh) / vw));
     this.glowA = g.ensure(this.glowA, gw, gh);
     this.glowB = g.ensure(this.glowB, gw, gh);
@@ -120,31 +190,38 @@ export class LiveEngine {
     const uniforms = {
       uVid: this.vid, uGlowT: this.glowB, uCrop: o.crop, uPx: [1 / vw, 1 / vh] as const, uGain: gain, uMirror: o.mirror,
       uTime: time / 1000, uOut: [this.canvas.width, this.canvas.height] as const,
-      uClean: o.clean && this.streaky, uSmear: this.smear ?? this.vid, uWhites: hold.whites / 100, uHeld: 2 ** ((hold.exposure / 100) * 3),
+      uClean: o.clean && this.streaky, uSmear: this.smear ?? this.vid, uShift: this.best ?? this.vid, uMove: this.move, uTiny: this.ref ? [1 / this.ref.w, 1 / this.ref.h] as const : [0, 0] as const, uHold: hold / 100, uCopies: o.clean ? this.copies.length / 4 : 0, uCopy: this.copies.concat(new Array<number>(32 - this.copies.length).fill(0)),
       ...lookUniforms(look, o.amount, aspect, this.lut(o.look)),
     };
     const prog = g.program('live', S.LIVE);
     g.pass(prog, null, { ...uniforms, uFlip: 1, uZebra: o.zebra, uPeak: o.peaking });
+    if (this.counting) {
+      const px = g.pixels(this.counting);
+      if (!px) return null;
+      this.counting = null;
+      const h = histogram(px);
+      if (this.ema) for (let i = 0; i < h.length; i++) h[i] = this.ema[i] * 0.45 + h[i] * 0.55; // calm, not jumpy
+      return (this.ema = h);
+    }
     if (!wantHistogram) return null;
 
     const hw = 96, hh = 72;
     this.small = g.ensure(this.small, hw, hh, false);
     g.pass(prog, this.small, { ...uniforms, uFlip: 0, uGrain: 0, uZebra: 0, uPeak: false });
-    if (this.px.length !== hw * hh * 4) this.px = new Uint8Array(hw * hh * 4);
-    g.gl.readPixels(0, 0, hw, hh, g.gl.RGBA, g.gl.UNSIGNED_BYTE, this.px);
-    const h = histogram(this.px);
-    if (this.ema) for (let i = 0; i < h.length; i++) h[i] = this.ema[i] * 0.45 + h[i] * 0.55; // calm, not jumpy
-    return (this.ema = h);
+    this.counting = g.read(this.small);
+    return null;
   }
 
   dispose() {
+    this.worker?.terminate();
+    for (const r of [this.counting, this.asked?.part, this.asked?.all]) this.g.drop(r ?? null);
     this.luts.forEach((t) => this.g.gl.deleteTexture(t));
     this.g.dispose();
   }
 }
 
-/** Lamps in the frame: the picture is held darker while white stays white, so the glow around them gets smaller */
-const held = (lamps: number) => ({ exposure: -Math.round(17 * lamps), whites: Math.round(85 * lamps) });
+/** Lamps in the frame: bright tones below white are held back, so the glow around them gets smaller; shadows and white stay */
+const held = (lamps: number) => Math.round(60 * lamps);
 
 export function histogram(rgba: Uint8Array | Uint8ClampedArray): Histogram {
   const h = new Float32Array(256);

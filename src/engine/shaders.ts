@@ -202,7 +202,7 @@ vec3 grain(vec3 c, vec2 px){
 export const FINAL = `${HEAD}${TILE}${LOOK}
 uniform sampler2D uTex, uGuide, uGlowT, uMask;
 uniform vec2 uPx, uImg; uniform vec3 uGain; uniform vec4 uTone; // highlights, shadows, whites, blacks
-uniform float uContrast, uDehaze, uClarity, uSharp, uVib, uSat, uLock, uShow, uSoft;
+uniform float uContrast, uDehaze, uClarity, uSharp, uVib, uSat, uLock, uShow, uSoft, uHold;
 void main(){
   vec2 g = G();
   vec3 c = texture(uTex, v).rgb; vec4 gd = texture(uGuide, g);
@@ -222,6 +222,7 @@ void main(){
     float w = a-r1; d += sign(w)*max(abs(w)-.009,0.)*2.8;
     float edge = smoothstep(.05,.2,mx-mn)*(1.-smoothstep(.45,.8,near/(mx-mn+.001))); // a real edge, not grain, and still a soft one: it gets steeper
     d = d*(.85+1.2*edge) + (r1-r2)*2.*edge;
+    d *= smoothstep(.03,.09,mx-mn); // grain alone is not detail
     d = mix(d, min(d,0.), smoothstep(.62,.8,mx)); // beside a lamp only darker: its glow must not grow
     // but never darker or brighter than what is already beside it: no outlines around letters and lamps
     float y2 = max(clamp(y+d*uSharp*open, mn-.012, mx+.012), 0.); c *= (y2*y2+1e-5)/(y*y+1e-5);
@@ -243,6 +244,7 @@ void main(){
     e += uTone.z*.26*e*e*e + uTone.w*.22*pow(1.-e,vec3(4.))*smoothstep(0.,.02,e+max(uTone.w,0.));
     e = clamp(e,0.,1.);
   }
+  if(uHold>0.){ e = clamp(e,0.,1.); e -= uHold*e*e*e*(1.-e); } // the same line in LIVE
   if(uVib!=0.||uSat!=0.){
     float y = dot(e,vec3(.2126,.7152,.0722)), mx=max(e.r,max(e.g,e.b)), mn=min(e.r,min(e.g,e.b)), s=(mx-mn)/(mx+1e-4);
     float skin = smoothstep(0.,.12,e.r-e.g)*smoothstep(0.,.08,e.g-e.b);
@@ -255,17 +257,54 @@ void main(){
   o = vec4(e,1.);
 }`;
 
+/** Largest shift of the viewfinder picture between a search and its use, pixels of the 128 px copy */
+const REACH = 11;
+export const SHIFTS = REACH * 2 + 1;
+/** Where the picture has moved since the frame that was searched: one pixel per tried shift, the mean difference of both */
+export const SHIFT = `${HEAD}
+uniform sampler2D uNow, uRef; uniform vec2 uPx; uniform vec4 uMove;
+const vec3 Y = vec3(.3,.59,.11);
+void main(){
+  vec2 d = (floor(gl_FragCoord.xy)-float(${REACH}))*uPx; float s = 0., n = 0.;
+  for(int j=0;j<20;j++) for(int i=0;i<16;i++){
+    vec2 p = (vec2(i,j)+.5)/vec2(16.,20.), q = p*uMove.zw+uMove.xy+d;
+    if(q!=clamp(q,0.,1.)) continue;
+    s += min(abs(dot(texture(uNow,p).rgb-texture(uRef,q).rgb,Y)),.25); n++;
+  }
+  o = vec4(n>75. ? s/n*4. : 1., 0., 0., 1.); }`;
+/** The best of them, finer than a pixel, and how clear it is */
+export const BEST = `${HEAD}
+uniform sampler2D uCost;
+float at(ivec2 p){ return texelFetch(uCost,p,0).r; }
+float sub(float l,float c,float r){ return (l-r)/(2.*max(max(l-c,r-c),1e-5)); }
+void main(){
+  const int N = ${REACH * 2 + 1}; ivec2 b = ivec2(${REACH}); float top = at(b)*.97, sum = 0.; // standing still is the first guess
+  for(int y=0;y<N;y++) for(int x=0;x<N;x++){ float c = at(ivec2(x,y)); sum += c; if(c<top){ top = c; b = ivec2(x,y); } }
+  bool rim = b.x==0||b.y==0||b.x==N-1||b.y==N-1;
+  vec2 f = rim ? vec2(0.) : vec2(sub(at(b-ivec2(1,0)),at(b),at(b+ivec2(1,0))), sub(at(b-ivec2(0,1)),at(b),at(b+ivec2(0,1))));
+  o = vec4((vec2(b)+f)/float(N-1), rim ? 0. : 1.-smoothstep(.55,.85,at(b)/max(sum/float(N*N),1e-4)), 1.); }`;
 /** Live viewfinder: one pass on the video frame with look, zebra and focus peaking. */
 export const LIVE = `${HEAD}${LOOK}
 uniform sampler2D uVid, uGlowT; uniform vec4 uCrop; uniform vec2 uPx; uniform vec3 uGain;
-uniform float uMirror, uZebra, uPeak, uTime, uClean, uWhites, uHeld; uniform vec2 uOut; uniform sampler2D uSmear;
+uniform float uMirror, uZebra, uPeak, uTime, uClean, uHold, uCopies; uniform vec2 uOut, uTiny; uniform vec4 uMove, uCopy[8]; uniform sampler2D uSmear, uShift;
 float Y(vec2 p){ return dot(texture(uVid,p).rgb, vec3(.3,.59,.11)); }
 void main(){
   vec2 g = vec2(mix(v.x,1.-v.x,uMirror), v.y);
   vec2 p = uCrop.xy + g*uCrop.zw;
-  vec3 c = toLin(texture(uVid,p).rgb);
+  float many = clamp(length(dFdx(p)/uPx)-1.,0.,1.)*.25; vec2 dx = dFdx(p)*many, dy = dFdy(p)*many; // several pixels of the camera under one of the screen
+  vec3 c = toLin((texture(uVid,p-dx-dy).rgb+texture(uVid,p+dx-dy).rgb+texture(uVid,p-dx+dy).rgb+texture(uVid,p+dx+dy).rgb)*.25);
+  vec3 m = vec3(0.); vec2 went = vec2(0.);
+  if(uClean+uCopies>0.){ m = texelFetch(uShift,ivec2(0),0).rgb; went = (m.xy*2.-1.)*float(${REACH})*uTiny; } // all was found in an earlier frame
+  if(uMove==vec4(0.,0.,1.,1.)) for(int i=0;i<int(uCopies);i++){ // small copies of the lamps, see mirror.ts: nothing there is brighter than the picture around. They go the other way than the picture
+    vec2 at = uCopy[i].xy+went, r = uCopy[i].zw, q = (g-at)/r; float d = dot(q,q);
+    if(d>=1.) continue;
+    vec3 a = vec3(0.); float n = 0.;
+    for(int k=0;k<8;k++){ vec2 e = vec2(cos(float(k)*.7854),sin(float(k)*.7854))*1.12; float w = 1./(dot(q-e,q-e)+.05); a += toLin(texture(uVid,uCrop.xy+(at+e*r)*uCrop.zw).rgb)*w; n += w; }
+    c = mix(min(c,a/n), c, max(smoothstep(.75,1.,d), 1.-m.z));
+  }
   if(uClean>0.){ // the light of a smeared lens, see without() in smear.ts
-    vec3 f = texture(uSmear,g).rgb; f *= f;
+    vec2 q = g*uMove.zw+uMove.xy+went; // it goes where the picture went
+    vec3 f = texture(uSmear,q).rgb; f *= f*m.z*(1.-smoothstep(0.,uMove.z>1.01?.001:.08,distance(q,clamp(q,0.,1.)))); // what has just come in at the side: a streak goes on there
     float k = 1.-smoothstep(.93,1.,min(c.r,min(c.g,c.b)))*(1.-smoothstep(.1,.3,max(f.r,max(f.g,f.b))));
     c = max(c-f*k, c*.2);
   }
@@ -273,10 +312,10 @@ void main(){
   if(uFlash>0.) c = flash(c,g,0.);
   c += texture(uGlowT,p).rgb*uGlow;
   if(uVig>0.) c *= vignette(g);
-  vec3 raw = c/uHeld; // what is burnt out stays so, however dark it is shown
+  vec3 raw = c;
   c = roll(c, uRoll);
   vec3 e = clamp(toSrgb(c),0.,1.);
-  e = min(e+uWhites*.26*e*e*e, 1.);
+  e -= uHold*e*e*e*(1.-e); // the same line in FINAL
   if(uLook>0.) e = mix(e, lut(e), uLook);
   e = grain(e, g*uOut*.7+fract(uTime)*91.);
   if(uPeak>0.){
