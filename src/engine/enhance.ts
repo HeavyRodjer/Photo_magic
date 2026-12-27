@@ -24,12 +24,12 @@ export function enhance(img: Lin, lamps = 0): Partial<Grade> {
   const { w, h } = img, tone = (i: number) => Math.sqrt(0.2126 * img.d[i * 3] + 0.7152 * img.d[i * 3 + 1] + 0.0722 * img.d[i * 3 + 2]);
   let fine = 0, seen = 0;
   for (let i = w + 1; i < n - w - 1; i += step) if (i % w && (i + 1) % w) { fine += Math.abs(tone(i) - (tone(i - 1) + tone(i + 1) + tone(i - w) + tone(i + w)) / 4); seen++; }
-  const calm = 1 - lamps;
+  const calm = 1 - lamps, exposure = clamp(lift * 28 * (1 - bright) * room * calm, 0, 20);
   const crisp = h > 2 && seen ? Math.min(1, Math.max(0, (fine / seen - 0.018) / 0.025)) : 0;
   // No denoise here: it smears leaves and hair, and on a phone photo the camera has already done it
   return {
-    exposure: clamp(lift * 28 * (1 - bright) * room * calm, 0, 20),
-    highlights: -clamp(lift * 26 * top, 0, 30), // holds the lamps back while the rest gets brighter
+    exposure,
+    highlights: -Math.min(clamp(lift * 26 * top, 0, 30), Math.round(exposure * 2.2)), // holds the lamps back while the rest gets brighter, and no more: white must not turn grey
     shadows: clamp((0.46 - at(0.35)) * 76 * calm, 0, 28 * calm),
     whites: clamp((0.94 - top) * 160 * (1 - night) * room * calm, 0, 24),
     blacks: -clamp((black - 0.02) * 160 + night * Math.min(3, black * 60), 0, 18),

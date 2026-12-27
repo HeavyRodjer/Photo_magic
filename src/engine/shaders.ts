@@ -258,14 +258,14 @@ void main(){
 /** Live viewfinder: one pass on the video frame with look, zebra and focus peaking. */
 export const LIVE = `${HEAD}${LOOK}
 uniform sampler2D uVid, uGlowT; uniform vec4 uCrop; uniform vec2 uPx; uniform vec3 uGain;
-uniform float uMirror, uZebra, uPeak, uTime, uClean, uWhites; uniform vec2 uOut; uniform sampler2D uSmear;
+uniform float uMirror, uZebra, uPeak, uTime, uClean, uWhites, uHeld; uniform vec2 uOut; uniform sampler2D uSmear;
 float Y(vec2 p){ return dot(texture(uVid,p).rgb, vec3(.3,.59,.11)); }
 void main(){
   vec2 g = vec2(mix(v.x,1.-v.x,uMirror), v.y);
   vec2 p = uCrop.xy + g*uCrop.zw;
   vec3 c = toLin(texture(uVid,p).rgb);
   if(uClean>0.){ // the light of a smeared lens, see without() in smear.ts
-    vec3 f = texture(uSmear,p).rgb; f *= f;
+    vec3 f = texture(uSmear,g).rgb; f *= f;
     float k = 1.-smoothstep(.93,1.,min(c.r,min(c.g,c.b)))*(1.-smoothstep(.1,.3,max(f.r,max(f.g,f.b))));
     c = max(c-f*k, c*.2);
   }
@@ -273,7 +273,7 @@ void main(){
   if(uFlash>0.) c = flash(c,g,0.);
   c += texture(uGlowT,p).rgb*uGlow;
   if(uVig>0.) c *= vignette(g);
-  vec3 raw = c;
+  vec3 raw = c/uHeld; // what is burnt out stays so, however dark it is shown
   c = roll(c, uRoll);
   vec3 e = clamp(toSrgb(c),0.,1.);
   e = min(e+uWhites*.26*e*e*e, 1.);
@@ -293,8 +293,8 @@ void main(){
 }`;
 /** Small copy of the video frame for the search of streaks: the plain average of what is under each pixel */
 export const SHRINK = `${HEAD}
-uniform sampler2D uVid; uniform vec2 uPx;
-void main(){ vec3 s = vec3(0.); for(int j=0;j<4;j++) for(int i=0;i<4;i++) s += texture(uVid, v+(vec2(i,j)-1.5)*.25*uPx).rgb; o = vec4(s/16.,1.); }`;
+uniform sampler2D uVid; uniform vec2 uPx; uniform vec4 uCrop;
+void main(){ vec3 s = vec3(0.); for(int j=0;j<4;j++) for(int i=0;i<4;i++) s += texture(uVid, uCrop.xy+(v+(vec2(i,j)-1.5)*.25*uPx)*uCrop.zw).rgb; o = vec4(s/16.,1.); }`;
 /** Bright parts of the video frame for the live glow. */
 export const LIVE_GLOW = `${HEAD}
 uniform sampler2D uVid; uniform vec3 uGain;

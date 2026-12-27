@@ -4,7 +4,7 @@ import { Button, IconButton, Note, Ruler, Segmented, Spinner, Toggle, cx } from 
 import { aiDeflare, aiReady, buildMask } from '../../engine/ai';
 import { exifSummary } from '../../engine/exif';
 import { LOOKS } from '../../engine/look';
-import { applyRecipe, defaultEdits, GRADE_KEYS, recipeOf, SEARCH, unclean, withoutAuto, withoutSmear, type Edits, type GradeKey } from '../../engine/params';
+import { applyRecipe, defaultEdits, GRADE_KEYS, recipeOf, SEARCH, swap, unclean, withoutAuto, withoutSmear, type Edits, type GradeKey } from '../../engine/params';
 import { PhotoSession } from '../../engine/session';
 import { navigate } from '../../lib/router';
 import { useSettings } from '../../lib/settings';
@@ -208,22 +208,23 @@ function Editor({ shot, session, files }: { shot: Shot; session: PhotoSession; f
     setCleaning(true);
     try {
       await new Promise((r) => setTimeout(r, 30)); // let the button change first
-      const was = cur.current, found = await session.streaks(was).catch(() => []);
+      const was = cur.current, found = await session.streaks(was).catch(() => was.erase.filter((o) => o.kind === 'smear'));
       // Switched off, reset or undone meanwhile: that is the newer wish. New strokes of the user are no reason to throw the result away
       const now = cur.current, fresh = now.erase.slice(was.erase.length);
       const same = now.erase === was.erase || (fresh.length > 0 && !fresh.some((o) => 'auto' in o) && was.erase.every((o, i) => o === now.erase[i]));
       // One button does it all; light, colour or a look the user has already chosen stay as they are
       const tuned = session.finish(now, shot.source === 'camera');
-      if (same && (now.flare.on || !was.flare.on)) put((v) => ({ ...v, flare: { ...v.flare, on: true, wide: true, rev: SEARCH, tuned: tuned ?? v.flare.tuned }, erase: [...withoutSmear(v.erase), ...found], grade: { ...v.grade, ...tuned } }));
+      if (same && (now.flare.on || !was.flare.on)) put((v) => ({ ...v, flare: { ...v.flare, on: true, wide: true, rev: SEARCH, tuned: tuned ?? v.flare.tuned }, erase: [...withoutSmear(v.erase), ...found], grade: { ...v.grade, ...dimmed(v), ...tuned } }));
     } finally {
       running.current = false;
       setCleaning(false);
     }
   }, [session, cur, shot.id, shot.source, t]);
+  /** Switched on again: as dark as the viewfinder was, unless the light has been changed */
+  const dimmed = ({ grade, flare: { held, tuned } }: Edits) => (held && !tuned && GRADE_KEYS.every((k) => (held[0][k] ?? grade[k]) === grade[k]) ? held[1] : {});
   const cleanOff = (v: Edits): Edits => {
     // What the user has moved since then stays
-    const { tuned } = v.flare, grade = { ...v.grade };
-    for (const k of GRADE_KEYS) if (tuned && grade[k] === tuned[k]) grade[k] = 0;
+    const { tuned, held } = v.flare, grade = swap(swap(v.grade, held?.[1], held?.[0]), tuned);
     return { ...v, flare: { ...v.flare, on: false, wide: false, tuned: undefined }, erase: withoutAuto(v), grade };
   };
   const toggleFlare = () => (e.flare.on ? apply(cleanOff) : void clean(apply));

@@ -10,7 +10,7 @@ import { findGhosts } from './ghosts';
 import { PhotoEngine } from './photoEngine';
 import { findRays, foggy } from './rays';
 import { findLit } from './lit';
-import { lampsIn } from './smear';
+import { lampsIn, smearIn } from './smear';
 import { findStreaks, findThreads, findWeak, StreakFinder } from './streaks';
 
 export const PROXY = 2048;
@@ -235,7 +235,7 @@ export class PhotoSession {
         this.flare = analyseFlare(this.eraser.image, e.flare);
         this.flareKey = key;
         // A smeared lens draws broad streaks, and those are erased already: a few leftover "rays" there are wires and beams
-        if (e.erase.some((o) => 'auto' in o) && this.flare.rays.length < 6) this.flare.rays = [];
+        if (e.erase.some((o) => 'auto' in o && o.kind !== 'smear') && this.flare.rays.length < 6) this.flare.rays = [];
       }
       if (pushed.flare !== key) {
         engine.setFlare(this.flare, this.eraser.image);
@@ -302,10 +302,12 @@ export class PhotoSession {
   }
   /** Broad smear streaks of the whole photo as eraser strokes. People are found first, so that clothes are never taken for light. */
   async streaks(was: Edits) {
-    const e = { ...was, erase: withoutSmear(was.erase) }, found = await this.search(e), { smear } = e.flare;
-    if (!smear?.length || this.gone.signal.aborted) return found;
-    // Last, what the viewfinder saw and the search did not
-    const op: EraseOp = { kind: 'smear', th: smear, auto: true };
+    const e = { ...was, erase: withoutSmear(was.erase) }, found = await this.search(e), { far } = e.flare;
+    if (this.gone.signal.aborted) return found;
+    // Last, what the viewfinder saw and the search did not. A photo from elsewhere is looked at in the same way when the search has found nothing
+    const smear = e.flare.smear ?? (found.length || e.flare.held ? [] : smearIn(this.lin, this.people));
+    if (!smear.length) return found;
+    const op: EraseOp = { kind: 'smear', th: smear, far, auto: true };
     await this.eraser.prepare((this.lastErase = [...e.erase, ...found, op]));
     this.eraseRev++;
     return [...found, op];

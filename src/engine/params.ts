@@ -1,5 +1,7 @@
 // Edit parameters: plain JSON, so history (undo/redo), presets, copy/paste and storage are trivial.
 
+import type { Far } from './smear';
+
 /** Coordinates are normalised to the image: x / width, y / height. Radii and widths: fraction of the long side. */
 export type EraseOp =
   | { kind: 'line'; a: [number, number]; b: [number, number]; w: number; /** found by the one-touch cleaning, goes away with it */ auto?: boolean; /** a rest of another streak, right behind or beside it */ thin?: boolean; /** over a bright wall, a ceiling or a day sky: only clipped light is left alone there */ lit?: boolean; /** its width at both ends, in shares of `w` */ fan?: [number, number]; /** the same streak as a plain line, for when the sky beside it is not even enough */ plain?: { a: [number, number]; b: [number, number]; w: number } }
@@ -7,7 +9,7 @@ export type EraseOp =
   | { kind: 'brush'; pts: number[]; r: number }
   | { kind: 'haze'; /** the thin veil that the found streaks leave around themselves */ auto: true; /** only the noise, for a search in between */ quick?: boolean }
   | { kind: 'spot'; at: [number, number]; r: number; /** mirror copy of a lamp, found by the one-touch cleaning */ auto: true }
-  | { kind: 'smear'; /** directions the viewfinder has proven, radians: the shot loses the same light that was gone there */ th: number[]; auto: true }
+  | { kind: 'smear'; /** directions the viewfinder has proven, radians: the shot loses the same light that was gone there */ th: number[]; /** streaks of lamps outside the zoomed part */ far?: Far[]; auto: true }
   | { kind: 'ai'; id: string; /** what the one-touch cleaning redrew */ auto?: boolean };
 
 export interface MaskOp {
@@ -31,6 +33,9 @@ export interface FlareParams {
   rev?: number;
   /** Directions of the streaks the viewfinder took away */
   smear?: number[];
+  far?: Far[];
+  /** Light the viewfinder held back because of lamps: before and after */
+  held?: [Partial<Grade>, Partial<Grade>];
   /** Light and colour the one-touch cleaning set as well: they go away with it unless they were changed */
   tuned?: Partial<Grade>;
 }
@@ -69,18 +74,25 @@ export const defaultEdits = (): Edits => ({
 
 /** The part of the edits that makes sense on another photo (no strokes: those are tied to the frame). */
 export type Recipe = Pick<Edits, 'flare' | 'grade' | 'look'>;
-export const recipeOf = (e: Edits): Recipe => structuredClone({ flare: { ...e.flare, wide: undefined, rev: undefined, smear: undefined }, grade: e.grade, look: e.look });
+export const recipeOf = (e: Edits): Recipe => structuredClone({ flare: { ...e.flare, wide: undefined, rev: undefined, smear: undefined, far: undefined, held: undefined }, grade: swap(e.grade, e.flare.held?.[1], e.flare.held?.[0]), look: e.look });
+/** One set of values for another; what the user has moved since then stays */
+export const swap = (g: Grade, from: Partial<Grade> = {}, to: Partial<Grade> = {}): Grade => {
+  const n = { ...g };
+  for (const k of GRADE_KEYS) if (from[k] !== undefined && n[k] === from[k]) n[k] = to[k] ?? 0;
+  return n;
+};
 export const withoutAuto = (e: Edits) => e.erase.filter((o) => !('auto' in o));
 /** The search looks at the photo without it and puts it back at the end */
 export const withoutSmear = (l: EraseOp[]) => l.filter((o) => o.kind !== 'smear');
 export const applyRecipe = (e: Edits, r: Recipe): Edits => {
   const n = { ...e, ...structuredClone(r) };
+  n.flare = { ...n.flare, smear: e.flare.smear, far: e.flare.far, held: e.flare.held }; // what the viewfinder saw belongs to the photo
   // Light and colour come from the recipe, also when it has none. The streaks of this photo stay found when the cleaning stays on, and come back when it goes off
-  return n.flare.on ? { ...n, flare: { ...n.flare, wide: e.flare.on && e.flare.wide, rev: e.flare.rev, smear: e.flare.smear, tuned: n.flare.tuned ?? {} } } : { ...n, erase: withoutAuto(e) };
+  return n.flare.on ? { ...n, flare: { ...n.flare, wide: e.flare.on && e.flare.wide, rev: e.flare.rev, tuned: n.flare.tuned ?? {} } } : { ...n, erase: withoutAuto(e) };
 };
 
 /** Raised when the search has learned to find more: a photo it once found nothing in is searched again */
-export const SEARCH = 3;
+export const SEARCH = 4;
 /** The cleaning is wanted but this photo was not searched yet: a fresh shot, or a pasted recipe */
 export const unclean = (e: Edits) => e.flare.on && (!e.flare.wide || ((e.flare.rev ?? 1) < SEARCH && !e.erase.some((o) => 'auto' in o)));
 

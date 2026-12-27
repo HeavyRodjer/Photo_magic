@@ -140,8 +140,8 @@ const okSun = (u: Sun) => u.r / 480 >= 0.018 && u.day >= 0.19 && u.glow >= 0.07 
 const beside = (u: Sun, s: Sun) => u !== s && okSun(s) && u.r / 480 >= 0.012 && Math.hypot(u.x - s.x, u.y - s.y) < 0.14 * 480;
 /** A ray that starts at the sun */
 const ray = (f: F, deg: number) => f.cost < (f.pair ? 0.15 : 0.1) && (f.pair || f.next || f.v > 0.14 || f.cost < 0.09) && f.neg < 0.18 && f.mass > 0.085 && f.v > (f.pair ? 0.08 : f.next && f.cost < 0.08 ? 0.1 : 0.125) && (f.pair || f.zend <= 0.55 || f.pw < 2.2) && Math.abs(f.asym) < 0.4 && f.mass < (f.pair ? 0.34 : 0.32) && (flat(deg) ? f.pw < 2.2 && f.b > 0.16 : f.pw < 4); // a flat orange band beside a low sun is the evening sky itself
-/** A streak that comes from the bright upper edge: the sun is just outside */
-const edge = (f: F) => (f.cost < 0.09 || (f.cost < 0.23 && f.sA > 0.8 && f.sA - f.sB > 0.3)) && f.v > 0.13 && f.zend < 0.4 && f.mass < (f.sA > 0.8 ? 0.45 : 0.33) && f.pw < 4 && Math.abs(f.asym) < 0.4 && f.sA > 0.55 && f.day > 0.24 && f.hard < 0.6 && f.pos > 0.68 && f.top > 0.045 && f.b < 0.42;
+/** A streak that comes from the bright upper edge: the sun is just outside. It fades from there; one that does not has to fit the shape of a ray much better */
+const edge = (f: F) => (f.up < 0 || f.cost < 0.06) && (f.cost < 0.09 || (f.cost < 0.23 && f.sA > 0.8 && f.sA - f.sB > 0.3)) && f.v > 0.13 && f.zend < 0.4 && f.mass < (f.sA > 0.8 ? 0.45 : 0.33) && f.pw < 4 && Math.abs(f.asym) < 0.4 && f.sA > 0.55 && f.day > 0.24 && f.hard < 0.6 && f.pos > 0.68 && f.top > 0.045 && f.b < 0.42;
 /** Is the white disc the sun, or only a wide white place of the streak? */
 function disc(im: Lin, s: Sun, a: number[], b: number[], z: number): boolean {
   const { w: W, h: H, d } = im, L = Math.hypot(b[0] - a[0], b[1] - a[1]), dx = (b[0] - a[0]) / L, dy = (b[1] - a[1]) / L, r = s.r * z;

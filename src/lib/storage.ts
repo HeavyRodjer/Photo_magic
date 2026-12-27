@@ -266,7 +266,7 @@ async function develop(id: string) {
     }
     cleaning.set(id, new Promise((r) => (done = r)));
     emit();
-    const was = s.edits, found = await ses.streaks(was).catch(() => []), tuned = ses.finish(was, s.source === 'camera');
+    const was = s.edits, found = await ses.streaks(was).catch(() => was.erase.filter((o) => o.kind === 'smear')), tuned = ses.finish(was, s.source === 'camera');
     if (getShot(id)?.edits !== was) return; // the user was faster
     const edits: Edits = { ...was, flare: { ...was.flare, wide: true, rev: SEARCH, tuned: tuned ?? was.flare.tuned }, erase: [...withoutSmear(was.erase), ...found], grade: { ...was.grade, ...tuned } };
     const thumb = await ses.thumbnail(edits);

@@ -3,7 +3,10 @@ import { Gl, type Tex } from './gl';
 import { LUT_N, lookById, lookUniforms, lutFor } from './look';
 import { gradeGain } from './params';
 import * as S from './shaders';
-import { LensLight, SMALL } from './smear';
+import { LensLight, SMALL, type Far } from './smear';
+
+/** The same for a phone that is too slow for it */
+const TINY = 384;
 
 export interface LiveOptions {
   /** Crop of the video frame: x, y, w, h (0..1): aspect ratio + digital zoom */
@@ -40,6 +43,8 @@ export class LiveEngine {
   private smear: Tex | null = null;
   private streaky = false;
   private cost = 0;
+  private size = SMALL;
+  private flat: boolean | null = null;
   private skip = 0;
 
   constructor() {
@@ -60,25 +65,38 @@ export class LiveEngine {
   }
 
   /** What the shot needs to look like the viewfinder */
-  get seen(): { th: number[]; exposure: number; whites: number } {
-    return { th: this.lens.drifts.filter((d) => d.sure > 0.5).map((d) => d.th), ...held(this.lens.lamps) };
+  get seen(): { th: number[]; far: Far[]; exposure: number; whites: number } {
+    return { th: this.lens.drifts.filter((d) => d.sure > 0.5).map((d) => d.th), far: this.lens.far, ...held(this.lens.lamps) };
   }
 
   /** Looks for streaks in the frame; while there are none, a slow phone does it in every second, third... frame */
-  private look(vw: number, vh: number, time: number) {
+  private look(vw: number, vh: number, crop: LiveOptions['crop'], time: number) {
+    if (this.flat !== vw > vh) {
+      if (this.flat !== null) this.lens.turn();
+      this.flat = vw > vh;
+    }
     if (this.skip-- > 0) return;
-    const { g } = this, t0 = performance.now(), k = Math.min(1, SMALL / Math.max(vw, vh)), w = Math.round(vw * k), h = Math.round(vh * k);
-    this.tiny = g.ensure(this.tiny, w, h, false);
-    g.pass(g.program('shrink', S.SHRINK), this.tiny, { uVid: this.vid!, uPx: [1 / w, 1 / h] });
-    const px = new Uint8ClampedArray(w * h * 4);
-    g.gl.readPixels(0, 0, w, h, g.gl.RGBA, g.gl.UNSIGNED_BYTE, px);
-    const f = this.lens.update(linFromRgba(px, w, h), time);
+    const { g } = this, t0 = performance.now();
+    const copy = (c: LiveOptions['crop']) => {
+      const cw = c[2] * vw, ch = c[3] * vh, k = Math.min(1, this.size / Math.max(cw, ch)), w = Math.max(1, Math.round(cw * k)), h = Math.max(1, Math.round(ch * k)), px = new Uint8ClampedArray(w * h * 4);
+      this.tiny = g.ensure(this.tiny, w, h, false);
+      g.pass(g.program('shrink', S.SHRINK), this.tiny, { uVid: this.vid!, uCrop: c, uPx: [1 / w, 1 / h] });
+      g.gl.readPixels(0, 0, w, h, g.gl.RGBA, g.gl.UNSIGNED_BYTE, px);
+      return { px, w, h };
+    };
+    const { px, w, h } = copy(crop);
+    // Zoomed in, the lamps that show the direction may be outside: it is learned from the whole frame
+    const f = this.lens.update(linFromRgba(px, w, h), time, crop[2] * crop[3] < 0.99 ? () => { const all = copy([0, 0, 1, 1]); return linFromRgba(all.px, all.w, all.h); } : undefined, crop);
     this.streaky = !!f;
     if (f) {
       for (let i = 0; i < w * h; i++) for (let q = 0; q < 3; q++) px[i * 4 + q] = Math.sqrt(f[i * 3 + q]) * 255; // the root keeps faint light exact enough
       this.smear = g.image(new ImageData(px, w, h), w, h, this.smear ?? undefined);
     }
     this.cost += (performance.now() - t0 - this.cost) * 0.1;
+    if (this.cost > 22 && this.size > TINY) {
+      this.size = TINY;
+      this.cost = 0;
+    }
     this.skip = f ? 0 : Math.min(5, Math.floor(this.cost / 14)); // light of an older frame would lie beside its streak
   }
 
@@ -87,8 +105,8 @@ export class LiveEngine {
     const vw = video.videoWidth, vh = video.videoHeight;
     if (!vw || !vh || this.lost) return null;
     this.vid = g.image(video, vw, vh, this.vid ?? undefined);
-    if (o.clean) this.look(vw, vh, time);
-    const look = lookById(o.look), hold = held(o.clean ? this.lens.lamps : 0), gain = gradeGain({ ...o, exposure: o.exposure + hold.exposure });
+    if (o.clean) this.look(vw, vh, o.crop, time);
+    const look = lookById(o.look), hold = held(o.clean ? this.lens.lamps : 0), gain = gradeGain({ ...o, exposure: Math.max(-100, o.exposure + hold.exposure) });
     const gw = 160, gh = Math.max(1, Math.round((160 * vh) / vw));
     this.glowA = g.ensure(this.glowA, gw, gh);
     this.glowB = g.ensure(this.glowB, gw, gh);
@@ -102,7 +120,7 @@ export class LiveEngine {
     const uniforms = {
       uVid: this.vid, uGlowT: this.glowB, uCrop: o.crop, uPx: [1 / vw, 1 / vh] as const, uGain: gain, uMirror: o.mirror,
       uTime: time / 1000, uOut: [this.canvas.width, this.canvas.height] as const,
-      uClean: o.clean && this.streaky, uSmear: this.smear ?? this.vid, uWhites: hold.whites / 100,
+      uClean: o.clean && this.streaky, uSmear: this.smear ?? this.vid, uWhites: hold.whites / 100, uHeld: 2 ** ((hold.exposure / 100) * 3),
       ...lookUniforms(look, o.amount, aspect, this.lut(o.look)),
     };
     const prog = g.program('live', S.LIVE);
