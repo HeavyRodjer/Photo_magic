@@ -4,12 +4,13 @@ import { Eraser, strokeDistance, toPoints, type AiLayer } from './erase';
 import { withExif } from './exif';
 import { detectPeople } from './faceLock';
 import { JpegStream } from './jpegStream';
-import { GRADE_KEYS, type Edits, type EraseOp, type Grade, type MaskOp } from './params';
+import { GRADE_KEYS, withoutSmear, type Edits, type EraseOp, type Grade, type MaskOp } from './params';
 import { enhance } from './enhance';
 import { findGhosts } from './ghosts';
 import { PhotoEngine } from './photoEngine';
 import { findRays, foggy } from './rays';
 import { findLit } from './lit';
+import { lampsIn } from './smear';
 import { findStreaks, findThreads, findWeak, StreakFinder } from './streaks';
 
 export const PROXY = 2048;
@@ -300,7 +301,16 @@ export class PhotoSession {
     });
   }
   /** Broad smear streaks of the whole photo as eraser strokes. People are found first, so that clothes are never taken for light. */
-  async streaks(e: Edits) {
+  async streaks(was: Edits) {
+    const e = { ...was, erase: withoutSmear(was.erase) }, found = await this.search(e), { smear } = e.flare;
+    if (!smear?.length || this.gone.signal.aborted) return found;
+    // Last, what the viewfinder saw and the search did not
+    const op: EraseOp = { kind: 'smear', th: smear, auto: true };
+    await this.eraser.prepare((this.lastErase = [...e.erase, ...found, op]));
+    this.eraseRev++;
+    return [...found, op];
+  }
+  private async search(e: Edits) {
     await this.peopleSoon();
     this.updateMask(e.mask);
     const all = [...e.erase], finish: EraseOp = { kind: 'haze', auto: true }, tidy: EraseOp = { kind: 'haze', auto: true, quick: true };
@@ -346,16 +356,13 @@ export class PhotoSession {
     return all.slice(e.erase.length);
   }
   enhanced() {
-    return enhance(this.eraser.image); // streaks are not light of the scene
+    return enhance(this.eraser.image, lampsIn(this.lin)); // streaks are not light of the scene
   }
-  /** Light and colour for the cleaning: a look or light the user has chosen stays, a shot of the camera gets only crispness then */
+  /** Light and colour for the cleaning: a look or light the user has chosen stays, and a shot of the camera looks as it did in the viewfinder */
   finish(e: Edits, camera: boolean): Partial<Grade> | undefined {
     if (e.flare.wide || e.flare.tuned) return; // only searched again: its light is set already
-    const fresh = !e.look.id && GRADE_KEYS.every((k) => !e.grade[k]);
-    if (!fresh && !camera) return;
-    const all = this.enhanced();
-    if (fresh) return all;
-    return Object.fromEntries((['clarity', 'sharp'] as const).filter((k) => !e.grade[k]).map((k) => [k, all[k]]));
+    if (camera) return e.grade.sharp ? undefined : { sharp: this.enhanced().sharp }; // brighter shadows or more contrast would make the glow around lamps grow
+    if (!e.look.id && GRADE_KEYS.every((k) => !e.grade[k])) return this.enhanced();
   }
   get peopleMask() {
     return this.people;

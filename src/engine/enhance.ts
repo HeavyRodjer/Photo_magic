@@ -2,8 +2,9 @@ import type { Lin } from './analysis';
 import { linToSrgb } from './look';
 import type { Grade } from './params';
 
-/** One-tap correction: gentle slider values read from the brightness of the photo. Night stays night, white stays white. */
-export function enhance(img: Lin): Partial<Grade> {
+/** One-tap correction: gentle slider values read from the brightness of the photo. Night stays night, white stays white.
+ *  `lamps`, 0..1: nothing gets brighter around lamps, or their glow would grow. */
+export function enhance(img: Lin, lamps = 0): Partial<Grade> {
   const n = img.w * img.h, step = Math.max(1, Math.floor(n / 20000)), v: number[] = [];
   let colour = 0, hot = 0;
   for (let i = 0; i < n; i += step) {
@@ -23,17 +24,18 @@ export function enhance(img: Lin): Partial<Grade> {
   const { w, h } = img, tone = (i: number) => Math.sqrt(0.2126 * img.d[i * 3] + 0.7152 * img.d[i * 3 + 1] + 0.0722 * img.d[i * 3 + 2]);
   let fine = 0, seen = 0;
   for (let i = w + 1; i < n - w - 1; i += step) if (i % w && (i + 1) % w) { fine += Math.abs(tone(i) - (tone(i - 1) + tone(i + 1) + tone(i - w) + tone(i + w)) / 4); seen++; }
+  const calm = 1 - lamps;
   const crisp = h > 2 && seen ? Math.min(1, Math.max(0, (fine / seen - 0.018) / 0.025)) : 0;
   // No denoise here: it smears leaves and hair, and on a phone photo the camera has already done it
   return {
-    exposure: clamp(lift * 28 * (1 - bright) * room, 0, 20),
+    exposure: clamp(lift * 28 * (1 - bright) * room * calm, 0, 20),
     highlights: -clamp(lift * 26 * top, 0, 30), // holds the lamps back while the rest gets brighter
-    shadows: clamp((0.46 - at(0.35)) * 76, 0, 28),
-    whites: clamp((0.94 - top) * 160 * (1 - night) * room, 0, 24),
+    shadows: clamp((0.46 - at(0.35)) * 76 * calm, 0, 28 * calm),
+    whites: clamp((0.94 - top) * 160 * (1 - night) * room * calm, 0, 24),
     blacks: -clamp((black - 0.02) * 160 + night * Math.min(3, black * 60), 0, 18),
-    contrast: clamp((14 - (bright - at(0.1)) * 12 - Math.max(0, mid - 0.55) * 24) * (0.4 + 0.6 * room), 2, 12),
+    contrast: clamp((14 - (bright - at(0.1)) * 12 - Math.max(0, mid - 0.55) * 24) * (0.4 + 0.6 * room) * calm, 2 * calm, 12),
     dehaze: clamp((black - 0.06) * 120 + night * 5, 0, 18),
-    clarity: Math.round(20 - night * 4), // grain of a night photo must not grow with the detail
+    clarity: Math.round((20 - night * 4) * calm), // grain of a night photo must not grow with the detail
     sharp: Math.round((24 - night * 5) * (1 - 0.7 * crisp)),
     vibrance: clamp((22 - colour * 50 - night * 3) * room, 2, 16),
   };

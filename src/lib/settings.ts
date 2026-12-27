@@ -22,6 +22,8 @@ export interface Settings {
   /** After the shutter: streak removal + the chosen look are applied automatically (the original is always kept) */
   autoDeflare: boolean;
   cameraOk: boolean;
+  /** 1: the camera starts without a look */
+  rev?: number;
   format: ExportFormat;
   quality: number;
   ai: AiConfig;
@@ -30,7 +32,7 @@ export interface Settings {
 const defaults = (): Settings => ({
   uiLang: /^(uk|ru)/i.test(navigator.language) ? 'uk' : 'en',
   hist: true, zebra: 0, peaking: false, level: false, grid: 'thirds', ratio: '4:3', timer: 0, video: false, stab: true,
-  look: 'g7x-daylight', lookAmount: 80, autoDeflare: true, cameraOk: false,
+  look: null, lookAmount: 80, autoDeflare: true, cameraOk: false, rev: 1,
   format: 'image/jpeg', quality: 0.97,
   ai: { provider: 'openai', key: '', keys: {}, model: '', url: '' },
 });
@@ -40,6 +42,7 @@ function read(): Settings {
   const d = defaults();
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>;
+    if (!v.rev && v.look === 'g7x-daylight' && v.lookAmount === 80) v.look = null; // the old default: its contrast and glow made every lamp bigger
     return { ...d, ...v, ai: { ...d.ai, ...v.ai } };
   } catch {
     return d;

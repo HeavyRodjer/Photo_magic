@@ -67,6 +67,7 @@ export function CameraView() {
   const rec = useRecorder(() => setNote(t.recFail));
   const recording = rec.since !== null;
   const view = useRef<HTMLCanvasElement | null>(null);
+  const engine = useRef<LiveEngine | null>(null);
   useWakeLock(status === 'ready');
 
   const live = status === 'ready' && tele.w > 0;
@@ -128,7 +129,7 @@ export function CameraView() {
   const softGrade = { exposure: hwEv ? 0 : ev, temp: hwWb ? 0 : temp, tint };
   opts.current = {
     crop: cropFor(tele.w || 4, tele.h || 3, s.ratio, digital), mirror: facing === 'user', ...softGrade,
-    look: s.look, amount: s.lookAmount, zebra: s.zebra && !s.video ? s.zebra / 100 : 0, peaking: s.peaking && !s.video, hist: s.hist, // drawn into the clip otherwise
+    look: s.look, amount: s.lookAmount, zebra: s.zebra && !s.video ? s.zebra / 100 : 0, peaking: s.peaking && !s.video, clean: s.autoDeflare, hist: s.hist, // drawn into the clip otherwise
     video: s.video, stab: s.video && s.stab, recording,
   };
   useEffect(() => {
@@ -139,7 +140,7 @@ export function CameraView() {
     let raf = 0, eng: LiveEngine | null = null, canvas: HTMLCanvasElement, frames = 0, eis: Stabilizer | null = null, t0 = performance.now(), lastTime = -1, tick = 0;
     const mount = () => {
       eng?.dispose();
-      eng = new LiveEngine();
+      eng = engine.current = new LiveEngine();
       canvas = view.current = eng.canvas;
       canvas.className = 'absolute inset-0 h-full w-full';
       canvas.dataset.testid = 'viewfinder';
@@ -241,6 +242,7 @@ export function CameraView() {
       }
       setBlink((b) => b + 1);
       hold(8000);
+      const { th, exposure, whites } = engine.current?.seen ?? { th: [], exposure: 0, whites: 0 };
       const shot = await takeStill(video.current!, cam.track.current, s.ratio, digital);
       navigator.vibrate?.(12);
       if (torch) void apply({ torch: (torch = false) });
@@ -249,6 +251,15 @@ export function CameraView() {
       e.flare.on = s.autoDeflare;
       e.look = { id: s.look, amount: s.lookAmount };
       e.grade = { ...ZERO_GRADE, ...softGrade };
+      if (s.autoDeflare) {
+        // The same as it was seen: without the streaks and held back
+        e.grade.exposure = Math.max(-100, e.grade.exposure + exposure);
+        e.grade.whites = whites;
+        if (th.length) {
+          e.flare.smear = th;
+          e.erase = [{ kind: 'smear', th, auto: true }];
+        }
+      }
       const d = new Date(), p = (v: number) => String(v).padStart(2, '0');
       const saved = await addShot({ blob: shot.blob, w: shot.w, h: shot.h, source: 'camera', edits: e, name: `OL_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}` });
       if (isUnsaved(saved.id)) setNote(`${t.unsaved} 1`);

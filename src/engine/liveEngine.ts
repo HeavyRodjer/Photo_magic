@@ -1,7 +1,9 @@
+import { linFromRgba } from './analysis';
 import { Gl, type Tex } from './gl';
 import { LUT_N, lookById, lookUniforms, lutFor } from './look';
 import { gradeGain } from './params';
 import * as S from './shaders';
+import { LensLight, SMALL } from './smear';
 
 export interface LiveOptions {
   /** Crop of the video frame: x, y, w, h (0..1): aspect ratio + digital zoom */
@@ -16,6 +18,8 @@ export interface LiveOptions {
   /** 0 = off, else 0.85 / 0.95 / 1 */
   zebra: number;
   peaking: boolean;
+  /** Streaks of a smeared lens go right here, and lamps are held back */
+  clean: boolean;
 }
 
 /** 4 x 64 bins: R, G, B, luma, normalised to 0..1 */
@@ -31,6 +35,12 @@ export class LiveEngine {
   private luts = new Map<string, WebGLTexture>();
   private px = new Uint8Array(0);
   private ema: Histogram | null = null;
+  private lens = new LensLight();
+  private tiny: Tex | null = null;
+  private smear: Tex | null = null;
+  private streaky = false;
+  private cost = 0;
+  private skip = 0;
 
   constructor() {
     this.g = Gl.take({ preserveDrawingBuffer: false });
@@ -49,12 +59,36 @@ export class LiveEngine {
     return t;
   }
 
+  /** What the shot needs to look like the viewfinder */
+  get seen(): { th: number[]; exposure: number; whites: number } {
+    return { th: this.lens.drifts.filter((d) => d.sure > 0.5).map((d) => d.th), ...held(this.lens.lamps) };
+  }
+
+  /** Looks for streaks in the frame; while there are none, a slow phone does it in every second, third... frame */
+  private look(vw: number, vh: number, time: number) {
+    if (this.skip-- > 0) return;
+    const { g } = this, t0 = performance.now(), k = Math.min(1, SMALL / Math.max(vw, vh)), w = Math.round(vw * k), h = Math.round(vh * k);
+    this.tiny = g.ensure(this.tiny, w, h, false);
+    g.pass(g.program('shrink', S.SHRINK), this.tiny, { uVid: this.vid!, uPx: [1 / w, 1 / h] });
+    const px = new Uint8ClampedArray(w * h * 4);
+    g.gl.readPixels(0, 0, w, h, g.gl.RGBA, g.gl.UNSIGNED_BYTE, px);
+    const f = this.lens.update(linFromRgba(px, w, h), time);
+    this.streaky = !!f;
+    if (f) {
+      for (let i = 0; i < w * h; i++) for (let q = 0; q < 3; q++) px[i * 4 + q] = Math.sqrt(f[i * 3 + q]) * 255; // the root keeps faint light exact enough
+      this.smear = g.image(new ImageData(px, w, h), w, h, this.smear ?? undefined);
+    }
+    this.cost += (performance.now() - t0 - this.cost) * 0.1;
+    this.skip = f ? 0 : Math.min(5, Math.floor(this.cost / 14)); // light of an older frame would lie beside its streak
+  }
+
   draw(video: HTMLVideoElement, o: LiveOptions, time: number, wantHistogram: boolean): Histogram | null {
     const { g } = this;
     const vw = video.videoWidth, vh = video.videoHeight;
     if (!vw || !vh || this.lost) return null;
     this.vid = g.image(video, vw, vh, this.vid ?? undefined);
-    const look = lookById(o.look), gain = gradeGain(o);
+    if (o.clean) this.look(vw, vh, time);
+    const look = lookById(o.look), hold = held(o.clean ? this.lens.lamps : 0), gain = gradeGain({ ...o, exposure: o.exposure + hold.exposure });
     const gw = 160, gh = Math.max(1, Math.round((160 * vh) / vw));
     this.glowA = g.ensure(this.glowA, gw, gh);
     this.glowB = g.ensure(this.glowB, gw, gh);
@@ -68,6 +102,7 @@ export class LiveEngine {
     const uniforms = {
       uVid: this.vid, uGlowT: this.glowB, uCrop: o.crop, uPx: [1 / vw, 1 / vh] as const, uGain: gain, uMirror: o.mirror,
       uTime: time / 1000, uOut: [this.canvas.width, this.canvas.height] as const,
+      uClean: o.clean && this.streaky, uSmear: this.smear ?? this.vid, uWhites: hold.whites / 100,
       ...lookUniforms(look, o.amount, aspect, this.lut(o.look)),
     };
     const prog = g.program('live', S.LIVE);
@@ -89,6 +124,9 @@ export class LiveEngine {
     this.g.dispose();
   }
 }
+
+/** Lamps in the frame: the picture is held darker while white stays white, so the glow around them gets smaller */
+const held = (lamps: number) => ({ exposure: -Math.round(17 * lamps), whites: Math.round(85 * lamps) });
 
 export function histogram(rgba: Uint8Array | Uint8ClampedArray): Histogram {
   const h = new Float32Array(256);

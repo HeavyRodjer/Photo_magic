@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { createStore, del, entries, get, keys, set, update, type UseStore } from 'idb-keyval';
-import { defaultEdits, SEARCH, unclean, type Edits, type Recipe } from '../engine/params';
+import { defaultEdits, SEARCH, unclean, withoutSmear, type Edits, type Recipe } from '../engine/params';
 import { settingsStore } from './settings';
 import { readExif } from '../engine/exif';
 import { PhotoSession, readable, sniff } from '../engine/session';
@@ -268,7 +268,7 @@ async function develop(id: string) {
     emit();
     const was = s.edits, found = await ses.streaks(was).catch(() => []), tuned = ses.finish(was, s.source === 'camera');
     if (getShot(id)?.edits !== was) return; // the user was faster
-    const edits: Edits = { ...was, flare: { ...was.flare, wide: true, rev: SEARCH, tuned: tuned ?? was.flare.tuned }, erase: [...was.erase, ...found], grade: { ...was.grade, ...tuned } };
+    const edits: Edits = { ...was, flare: { ...was.flare, wide: true, rev: SEARCH, tuned: tuned ?? was.flare.tuned }, erase: [...withoutSmear(was.erase), ...found], grade: { ...was.grade, ...tuned } };
     const thumb = await ses.thumbnail(edits);
     if (getShot(id)?.edits === was) await updateShot(id, { edits, thumb, stale: false });
   } catch {

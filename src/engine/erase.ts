@@ -4,6 +4,7 @@ import type { EraseOp } from './params';
 import { patchFill } from './patch';
 import { withoutRay } from './rays';
 import { settle } from './settle';
+import { smearLight, without } from './smear';
 
 // Ray Eraser. Works at analysis resolution and produces two small maps used by the full-resolution shader:
 //   fill = light that should be there, alpha = coverage;  low = smoothed original light, alpha = texture amplitude.
@@ -186,6 +187,7 @@ export class Eraser {
     else if (op.kind === 'ray') this.ray(op);
     else if (op.kind === 'brush') this.brush(op);
     else if (op.kind === 'spot') this.spot(op);
+    else if (op.kind === 'smear') this.smear(op);
     else this.aiLayer(op.id, op.auto);
     this.done.push(op);
     this.rev++;
@@ -960,6 +962,23 @@ export class Eraser {
   }
 
   /** The mint copy of a lamp: its light has one colour, so at every place just as much of it goes as makes the colour like that around it. */
+  /** The light the viewfinder took away as well */
+  private smear(op: Extract<EraseOp, { kind: 'smear' }>) {
+    const { w, h } = this.cur, f = smearLight(this.cur, op.th);
+    if (!f) return;
+    const { d } = this.cur, clean = without(d, f);
+    this.before[this.before.length - 1] = { x0: 0, y0: 0, w, h, cur: d.slice(), fill: this.fill.slice(), low: this.low.slice() };
+    for (let i = 0; i < w * h; i++) if (f[i * 3] + f[i * 3 + 1] + f[i * 3 + 2] > 1e-5) {
+      // Fine detail of the photo stays as it is, but where an earlier stroke held it back it stays held back
+      const a = this.fill[i * 4 + 3];
+      this.low[i * 4 + 3] = 1 - a + a * this.low[i * 4 + 3];
+      this.fill[i * 4 + 3] = 1;
+      for (let c = 0; c < 3; c++) {
+        this.low[i * 4 + c] = this.src.d[i * 3 + c];
+        this.fill[i * 4 + c] = d[i * 3 + c] = clean[i * 3 + c];
+      }
+    }
+  }
   private spot(op: Extract<EraseOp, { kind: 'spot' }>) {
     const { w: W, h: H } = this.cur, r = op.r * Math.max(W, H), cx = op.at[0] * W, cy = op.at[1] * H, R = Math.ceil(r * 1.6);
     const x0 = Math.max(0, Math.floor(cx - R)), y0 = Math.max(0, Math.floor(cy - R)), w = Math.min(W, Math.ceil(cx + R)) - x0, h = Math.min(H, Math.ceil(cy + R)) - y0;

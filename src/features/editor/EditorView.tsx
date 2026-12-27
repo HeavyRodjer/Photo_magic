@@ -4,7 +4,7 @@ import { Button, IconButton, Note, Ruler, Segmented, Spinner, Toggle, cx } from 
 import { aiDeflare, aiReady, buildMask } from '../../engine/ai';
 import { exifSummary } from '../../engine/exif';
 import { LOOKS } from '../../engine/look';
-import { applyRecipe, defaultEdits, GRADE_KEYS, recipeOf, SEARCH, unclean, withoutAuto, type Edits, type GradeKey } from '../../engine/params';
+import { applyRecipe, defaultEdits, GRADE_KEYS, recipeOf, SEARCH, unclean, withoutAuto, withoutSmear, type Edits, type GradeKey } from '../../engine/params';
 import { PhotoSession } from '../../engine/session';
 import { navigate } from '../../lib/router';
 import { useSettings } from '../../lib/settings';
@@ -214,7 +214,7 @@ function Editor({ shot, session, files }: { shot: Shot; session: PhotoSession; f
       const same = now.erase === was.erase || (fresh.length > 0 && !fresh.some((o) => 'auto' in o) && was.erase.every((o, i) => o === now.erase[i]));
       // One button does it all; light, colour or a look the user has already chosen stay as they are
       const tuned = session.finish(now, shot.source === 'camera');
-      if (same && (now.flare.on || !was.flare.on)) put((v) => ({ ...v, flare: { ...v.flare, on: true, wide: true, rev: SEARCH, tuned: tuned ?? v.flare.tuned }, erase: [...v.erase, ...found], grade: { ...v.grade, ...tuned } }));
+      if (same && (now.flare.on || !was.flare.on)) put((v) => ({ ...v, flare: { ...v.flare, on: true, wide: true, rev: SEARCH, tuned: tuned ?? v.flare.tuned }, erase: [...withoutSmear(v.erase), ...found], grade: { ...v.grade, ...tuned } }));
     } finally {
       running.current = false;
       setCleaning(false);

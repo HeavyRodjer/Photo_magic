@@ -7,6 +7,7 @@ export type EraseOp =
   | { kind: 'brush'; pts: number[]; r: number }
   | { kind: 'haze'; /** the thin veil that the found streaks leave around themselves */ auto: true; /** only the noise, for a search in between */ quick?: boolean }
   | { kind: 'spot'; at: [number, number]; r: number; /** mirror copy of a lamp, found by the one-touch cleaning */ auto: true }
+  | { kind: 'smear'; /** directions the viewfinder has proven, radians: the shot loses the same light that was gone there */ th: number[]; auto: true }
   | { kind: 'ai'; id: string; /** what the one-touch cleaning redrew */ auto?: boolean };
 
 export interface MaskOp {
@@ -28,6 +29,8 @@ export interface FlareParams {
   wide?: boolean;
   /** Which search it was, see SEARCH */
   rev?: number;
+  /** Directions of the streaks the viewfinder took away */
+  smear?: number[];
   /** Light and colour the one-touch cleaning set as well: they go away with it unless they were changed */
   tuned?: Partial<Grade>;
 }
@@ -66,12 +69,14 @@ export const defaultEdits = (): Edits => ({
 
 /** The part of the edits that makes sense on another photo (no strokes: those are tied to the frame). */
 export type Recipe = Pick<Edits, 'flare' | 'grade' | 'look'>;
-export const recipeOf = (e: Edits): Recipe => structuredClone({ flare: { ...e.flare, wide: undefined, rev: undefined }, grade: e.grade, look: e.look });
+export const recipeOf = (e: Edits): Recipe => structuredClone({ flare: { ...e.flare, wide: undefined, rev: undefined, smear: undefined }, grade: e.grade, look: e.look });
 export const withoutAuto = (e: Edits) => e.erase.filter((o) => !('auto' in o));
+/** The search looks at the photo without it and puts it back at the end */
+export const withoutSmear = (l: EraseOp[]) => l.filter((o) => o.kind !== 'smear');
 export const applyRecipe = (e: Edits, r: Recipe): Edits => {
   const n = { ...e, ...structuredClone(r) };
   // Light and colour come from the recipe, also when it has none. The streaks of this photo stay found when the cleaning stays on, and come back when it goes off
-  return n.flare.on ? { ...n, flare: { ...n.flare, wide: e.flare.on && e.flare.wide, rev: e.flare.rev, tuned: n.flare.tuned ?? {} } } : { ...n, erase: withoutAuto(e) };
+  return n.flare.on ? { ...n, flare: { ...n.flare, wide: e.flare.on && e.flare.wide, rev: e.flare.rev, smear: e.flare.smear, tuned: n.flare.tuned ?? {} } } : { ...n, erase: withoutAuto(e) };
 };
 
 /** Raised when the search has learned to find more: a photo it once found nothing in is searched again */

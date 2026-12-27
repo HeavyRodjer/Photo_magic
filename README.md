@@ -15,7 +15,7 @@
 
 ## Features
 
-- **Streak removal** — finds rays and streaks from lamps and the sun, subtracts them and rebuilds what was underneath. It runs by itself on new and imported photos; the original is always kept, and one tap turns the cleaning off.
+- **Streak removal** — finds rays and streaks from lamps and the sun, subtracts them and rebuilds what was underneath. A quick version runs already in the viewfinder, and the shot keeps what you saw. Imported photos are cleaned by themselves too; the original is always kept, and one tap turns the cleaning off.
 - **Finish by hand** — tap a streak that is left, draw along it, or paint over a flare spot with the eraser.
 - **People protection** — faces and people are found on the device and masked, so their pixels are not changed by streak removal, eraser, AI or denoise. The mask can be corrected with a finger.
 - **Camera** — exposure, white balance, tint, focus and zoom (what the browser allows), histogram, zebra, focus peaking, level, grids, timer, frame ratios, video with digital stabilisation.
@@ -59,10 +59,10 @@ It is a static site: any host works (Cloudflare Pages, Vercel, Netlify). Build c
 
 ## Browser limits
 
-- **Viewfinder:** streaks are removed after the shot, not in the live picture yet.
+- **Viewfinder:** the live picture loses the straight streaks that a smeared lens draws from lamps. Streaks of the sun, and faint or rainbow-coloured rests, go after the shot. The round glow around a lamp stays.
 - **iPhone:** Safari does not let a web page control ISO, shutter speed or exposure. Exposure and white balance are applied to the picture instead, and a shot is taken from the video stream.
 - **Storage:** photos live in the browser. Safari can clear the data of a site that has not been used for 7 days, so install the app and save finished photos to the gallery.
-- **Video:** streaks are not removed from video, and clips are not stored in the app's library.
+- **Video:** a clip records the viewfinder, with its quick cleaning only. Clips are not stored in the app's library.
 - **Large photos:** above roughly 16 MP an iPhone saves JPEG only, in full size. Safari cannot write WebP.
 
 ## Privacy

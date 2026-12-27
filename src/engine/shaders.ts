@@ -222,6 +222,7 @@ void main(){
     float w = a-r1; d += sign(w)*max(abs(w)-.009,0.)*2.8;
     float edge = smoothstep(.05,.2,mx-mn)*(1.-smoothstep(.45,.8,near/(mx-mn+.001))); // a real edge, not grain, and still a soft one: it gets steeper
     d = d*(.85+1.2*edge) + (r1-r2)*2.*edge;
+    d = mix(d, min(d,0.), smoothstep(.62,.8,mx)); // beside a lamp only darker: its glow must not grow
     // but never darker or brighter than what is already beside it: no outlines around letters and lamps
     float y2 = max(clamp(y+d*uSharp*open, mn-.012, mx+.012), 0.); c *= (y2*y2+1e-5)/(y*y+1e-5);
   }
@@ -257,18 +258,25 @@ void main(){
 /** Live viewfinder: one pass on the video frame with look, zebra and focus peaking. */
 export const LIVE = `${HEAD}${LOOK}
 uniform sampler2D uVid, uGlowT; uniform vec4 uCrop; uniform vec2 uPx; uniform vec3 uGain;
-uniform float uMirror, uZebra, uPeak, uTime; uniform vec2 uOut;
+uniform float uMirror, uZebra, uPeak, uTime, uClean, uWhites; uniform vec2 uOut; uniform sampler2D uSmear;
 float Y(vec2 p){ return dot(texture(uVid,p).rgb, vec3(.3,.59,.11)); }
 void main(){
   vec2 g = vec2(mix(v.x,1.-v.x,uMirror), v.y);
   vec2 p = uCrop.xy + g*uCrop.zw;
-  vec3 c = toLin(texture(uVid,p).rgb)*uGain;
+  vec3 c = toLin(texture(uVid,p).rgb);
+  if(uClean>0.){ // the light of a smeared lens, see without() in smear.ts
+    vec3 f = texture(uSmear,p).rgb; f *= f;
+    float k = 1.-smoothstep(.93,1.,min(c.r,min(c.g,c.b)))*(1.-smoothstep(.1,.3,max(f.r,max(f.g,f.b))));
+    c = max(c-f*k, c*.2);
+  }
+  c *= uGain;
   if(uFlash>0.) c = flash(c,g,0.);
   c += texture(uGlowT,p).rgb*uGlow;
   if(uVig>0.) c *= vignette(g);
   vec3 raw = c;
   c = roll(c, uRoll);
   vec3 e = clamp(toSrgb(c),0.,1.);
+  e = min(e+uWhites*.26*e*e*e, 1.);
   if(uLook>0.) e = mix(e, lut(e), uLook);
   e = grain(e, g*uOut*.7+fract(uTime)*91.);
   if(uPeak>0.){
@@ -283,6 +291,10 @@ void main(){
   }
   o = vec4(e,1.);
 }`;
+/** Small copy of the video frame for the search of streaks: the plain average of what is under each pixel */
+export const SHRINK = `${HEAD}
+uniform sampler2D uVid; uniform vec2 uPx;
+void main(){ vec3 s = vec3(0.); for(int j=0;j<4;j++) for(int i=0;i<4;i++) s += texture(uVid, v+(vec2(i,j)-1.5)*.25*uPx).rgb; o = vec4(s/16.,1.); }`;
 /** Bright parts of the video frame for the live glow. */
 export const LIVE_GLOW = `${HEAD}
 uniform sampler2D uVid; uniform vec3 uGain;
