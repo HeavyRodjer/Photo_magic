@@ -1,0 +1,95 @@
+// Edit parameters: plain JSON, so history (undo/redo), presets, copy/paste and storage are trivial.
+
+/** Coordinates are normalised to the image: x / width, y / height. Radii and widths: fraction of the long side. */
+export type EraseOp =
+  | { kind: 'line'; a: [number, number]; b: [number, number]; w: number; /** found by the one-touch cleaning, goes away with it */ auto?: boolean; /** a rest of another streak, right behind or beside it */ thin?: boolean; /** over a bright wall, a ceiling or a day sky: only clipped light is left alone there */ lit?: boolean; /** its width at both ends, in shares of `w` */ fan?: [number, number]; /** the same streak as a plain line, for when the sky beside it is not even enough */ plain?: { a: [number, number]; b: [number, number]; w: number } }
+  | { kind: 'ray'; a: [number, number]; b: [number, number]; w: number; auto: true; /** where it starts; without it the sun is outside the photo */ sun?: { at: [number, number]; r: number } }
+  | { kind: 'brush'; pts: number[]; r: number }
+  | { kind: 'haze'; /** the thin veil that the found streaks leave around themselves */ auto: true; /** only the noise, for a search in between */ quick?: boolean }
+  | { kind: 'spot'; at: [number, number]; r: number; /** mirror copy of a lamp, found by the one-touch cleaning */ auto: true }
+  | { kind: 'ai'; id: string; /** what the one-touch cleaning redrew */ auto?: boolean };
+
+export interface MaskOp {
+  mode: 'add' | 'erase';
+  pts: number[];
+  r: number;
+}
+
+export interface FlareParams {
+  on: boolean;
+  /** 0..100 */
+  ray: number;
+  halo: number;
+  /** null = automatic, otherwise degrees 0..180 */
+  angle: number | null;
+  /** Encoded brightness, percent */
+  threshold: number;
+  /** Broad smear streaks of this photo were already looked for */
+  wide?: boolean;
+  /** Which search it was, see SEARCH */
+  rev?: number;
+  /** Light and colour the one-touch cleaning set as well: they go away with it unless they were changed */
+  tuned?: Partial<Grade>;
+}
+
+export const GRADE_KEYS = [
+  'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks',
+  'dehaze', 'clarity', 'denoise', 'sharp',
+  'temp', 'tint', 'vibrance', 'saturation',
+] as const;
+export type GradeKey = (typeof GRADE_KEYS)[number];
+/** Every value is -100..100 (denoise / sharp: 0..100). Exposure: 100 = +3 EV. */
+export type Grade = Record<GradeKey, number>;
+
+export interface Edits {
+  v: 1;
+  flare: FlareParams;
+  lock: boolean;
+  erase: EraseOp[];
+  mask: MaskOp[];
+  grade: Grade;
+  look: { id: string | null; amount: number };
+}
+
+export const ZERO_GRADE: Grade = Object.fromEntries(GRADE_KEYS.map((k) => [k, 0])) as Grade;
+export const DEFAULT_FLARE: FlareParams = { on: false, ray: 85, halo: 0, angle: null, threshold: 88 };
+
+export const defaultEdits = (): Edits => ({
+  v: 1,
+  flare: { ...DEFAULT_FLARE },
+  lock: true,
+  erase: [],
+  mask: [],
+  grade: { ...ZERO_GRADE },
+  look: { id: null, amount: 80 },
+});
+
+/** The part of the edits that makes sense on another photo (no strokes: those are tied to the frame). */
+export type Recipe = Pick<Edits, 'flare' | 'grade' | 'look'>;
+export const recipeOf = (e: Edits): Recipe => structuredClone({ flare: { ...e.flare, wide: undefined, rev: undefined }, grade: e.grade, look: e.look });
+export const withoutAuto = (e: Edits) => e.erase.filter((o) => !('auto' in o));
+export const applyRecipe = (e: Edits, r: Recipe): Edits => {
+  const n = { ...e, ...structuredClone(r) };
+  // Light and colour come from the recipe, also when it has none. The streaks of this photo stay found when the cleaning stays on, and come back when it goes off
+  return n.flare.on ? { ...n, flare: { ...n.flare, wide: e.flare.on && e.flare.wide, rev: e.flare.rev, tuned: n.flare.tuned ?? {} } } : { ...n, erase: withoutAuto(e) };
+};
+
+/** Raised when the search has learned to find more: a photo it once found nothing in is searched again */
+export const SEARCH = 3;
+/** The cleaning is wanted but this photo was not searched yet: a fresh shot, or a pasted recipe */
+export const unclean = (e: Edits) => e.flare.on && (!e.flare.wide || ((e.flare.rev ?? 1) < SEARCH && !e.erase.some((o) => 'auto' in o)));
+
+export const isPristine = (e: Edits) =>
+  !e.flare.on && !e.erase.length && !e.look.id && GRADE_KEYS.every((k) => e.grade[k] === 0);
+
+/** Linear-light RGB gain of exposure + white balance (shared by the live preview and the editor). */
+export function gradeGain(g: Pick<Grade, 'exposure' | 'temp' | 'tint'>): [number, number, number] {
+  const ev = Math.pow(2, (g.exposure / 100) * 3);
+  const t = g.temp / 100;
+  const n = g.tint / 100;
+  const r = Math.pow(2, t * 0.55 + n * 0.12);
+  const gr = Math.pow(2, -n * 0.28);
+  const b = Math.pow(2, -t * 0.75 + n * 0.12);
+  const y = 0.2126 * r + 0.7152 * gr + 0.0722 * b; // keep luminance
+  return [(ev * r) / y, (ev * gr) / y, (ev * b) / y];
+}

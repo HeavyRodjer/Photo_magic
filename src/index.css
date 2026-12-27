@@ -1,0 +1,114 @@
+@import 'tailwindcss';
+
+/* Fonts are bundled and precached by the service worker: the app must look the same offline. */
+@import '@fontsource-variable/inter/wght.css';
+@import '@fontsource-variable/jetbrains-mono/wght.css';
+
+@theme {
+  --font-sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace;
+  --breakpoint-xs: 380px;
+}
+
+:root {
+  color-scheme: dark;
+  background: #000;
+  -webkit-tap-highlight-color: transparent;
+  /* No browser zoom: a pinch that starts on a button would enlarge the page and lose every control. The photo has its own zoom. */
+  touch-action: pan-x pan-y;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: #000;
+  color: #f4f4f5;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+button {
+  touch-action: pan-x pan-y;
+}
+
+/* Telemetry: monospaced, fixed-width digits so values never jump */
+.tele {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.no-bar {
+  scrollbar-width: none;
+}
+.no-bar::-webkit-scrollbar {
+  display: none;
+}
+.stage {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Ruler slider: a tick scale with a fill from the neutral point */
+.ruler {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+  width: 100%;
+  height: 44px;
+  cursor: pointer;
+  touch-action: pan-y;
+  background:
+    linear-gradient(#fbb024, #fbb024) var(--from) 50% / var(--span) 3px no-repeat,
+    linear-gradient(#3f3f46, #3f3f46) 0 50% / 100% 3px no-repeat,
+    repeating-linear-gradient(90deg, #3f3f46 0 1px, transparent 1px 5%) 0 calc(50% + 9px) / 100% 5px no-repeat;
+}
+.ruler::-webkit-slider-runnable-track {
+  height: 44px;
+}
+.ruler::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  margin-top: 9px;
+  width: 14px;
+  height: 26px;
+  border-radius: 4px;
+  background: #fafafa;
+  border: 0;
+  box-shadow: 0 0 0 3px #000;
+}
+.ruler::-moz-range-thumb {
+  width: 14px;
+  height: 26px;
+  border-radius: 4px;
+  background: #fafafa;
+  border: 0;
+  box-shadow: 0 0 0 3px #000;
+}
+.ruler:focus-visible {
+  outline: 2px solid #fbb024;
+  outline-offset: 1px;
+  border-radius: 6px;
+}
+.ruler:active::-webkit-slider-thumb {
+  background: #fbb024;
+}
+
+@keyframes shutter {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.shutter-blink {
+  animation: shutter 0.22s ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .shutter-blink {
+    animation-duration: 1ms;
+  }
+}

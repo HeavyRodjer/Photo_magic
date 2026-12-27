@@ -1,0 +1,107 @@
+import { Gl, type Tex } from './gl';
+import { LUT_N, lookById, lookUniforms, lutFor } from './look';
+import { gradeGain } from './params';
+import * as S from './shaders';
+
+export interface LiveOptions {
+  /** Crop of the video frame: x, y, w, h (0..1): aspect ratio + digital zoom */
+  crop: [number, number, number, number];
+  mirror: boolean;
+  /** Software exposure / white balance, -100..100 */
+  exposure: number;
+  temp: number;
+  tint: number;
+  look: string | null;
+  amount: number;
+  /** 0 = off, else 0.85 / 0.95 / 1 */
+  zebra: number;
+  peaking: boolean;
+}
+
+/** 4 x 64 bins: R, G, B, luma, normalised to 0..1 */
+export type Histogram = Float32Array;
+
+/** Viewfinder renderer: the video frame goes through the same look code as the editor, in one pass. */
+export class LiveEngine {
+  private g: Gl;
+  private vid: Tex | null = null;
+  private glowA: Tex | null = null;
+  private glowB: Tex | null = null;
+  private small: Tex | null = null;
+  private luts = new Map<string, WebGLTexture>();
+  private px = new Uint8Array(0);
+  private ema: Histogram | null = null;
+
+  constructor() {
+    this.g = Gl.take({ preserveDrawingBuffer: false });
+  }
+  get canvas() {
+    return this.g.canvas;
+  }
+  get lost() {
+    return this.g.gl.isContextLost();
+  }
+
+  private lut(id: string | null) {
+    const d = lookById(id), k = d?.id ?? '-';
+    let t = this.luts.get(k);
+    if (!t) this.luts.set(k, (t = d ? this.g.lut3d(lutFor(d), LUT_N) : this.g.lut3d(new Float32Array(32), 2)));
+    return t;
+  }
+
+  draw(video: HTMLVideoElement, o: LiveOptions, time: number, wantHistogram: boolean): Histogram | null {
+    const { g } = this;
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh || this.lost) return null;
+    this.vid = g.image(video, vw, vh, this.vid ?? undefined);
+    const look = lookById(o.look), gain = gradeGain(o);
+    const gw = 160, gh = Math.max(1, Math.round((160 * vh) / vw));
+    this.glowA = g.ensure(this.glowA, gw, gh);
+    this.glowB = g.ensure(this.glowB, gw, gh);
+    if (look && look.glow > 0 && o.amount > 0) {
+      const bl = g.program('blur', S.BLUR);
+      g.pass(g.program('liveGlow', S.LIVE_GLOW), this.glowB, { uVid: this.vid, uGain: gain });
+      g.pass(bl, this.glowA, { uTex: this.glowB, uDir: [0.7 / gw, 0] });
+      g.pass(bl, this.glowB, { uTex: this.glowA, uDir: [0, 0.7 / gh] });
+    }
+    const aspect = (o.crop[2] * vw) / (o.crop[3] * vh);
+    const uniforms = {
+      uVid: this.vid, uGlowT: this.glowB, uCrop: o.crop, uPx: [1 / vw, 1 / vh] as const, uGain: gain, uMirror: o.mirror,
+      uTime: time / 1000, uOut: [this.canvas.width, this.canvas.height] as const,
+      ...lookUniforms(look, o.amount, aspect, this.lut(o.look)),
+    };
+    const prog = g.program('live', S.LIVE);
+    g.pass(prog, null, { ...uniforms, uFlip: 1, uZebra: o.zebra, uPeak: o.peaking });
+    if (!wantHistogram) return null;
+
+    const hw = 96, hh = 72;
+    this.small = g.ensure(this.small, hw, hh, false);
+    g.pass(prog, this.small, { ...uniforms, uFlip: 0, uGrain: 0, uZebra: 0, uPeak: false });
+    if (this.px.length !== hw * hh * 4) this.px = new Uint8Array(hw * hh * 4);
+    g.gl.readPixels(0, 0, hw, hh, g.gl.RGBA, g.gl.UNSIGNED_BYTE, this.px);
+    const h = histogram(this.px);
+    if (this.ema) for (let i = 0; i < h.length; i++) h[i] = this.ema[i] * 0.45 + h[i] * 0.55; // calm, not jumpy
+    return (this.ema = h);
+  }
+
+  dispose() {
+    this.luts.forEach((t) => this.g.gl.deleteTexture(t));
+    this.g.dispose();
+  }
+}
+
+export function histogram(rgba: Uint8Array | Uint8ClampedArray): Histogram {
+  const h = new Float32Array(256);
+  for (let i = 0; i < rgba.length; i += 4) {
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+    h[r >> 2]++;
+    h[64 + (g >> 2)]++;
+    h[128 + (b >> 2)]++;
+    h[192 + ((0.2126 * r + 0.7152 * g + 0.0722 * b) >> 2)]++;
+  }
+  // Scale to the tallest inner bin: clipped ends must not flatten the rest of the curve
+  let m = 1;
+  for (let i = 0; i < 256; i++) if (i % 64 > 0 && i % 64 < 63) m = Math.max(m, h[i]);
+  for (let i = 0; i < 256; i++) h[i] = Math.min(1, Math.sqrt(h[i] / m));
+  return h;
+}
