@@ -100,8 +100,8 @@ export async function initStorage() {
   await restorePending();
   ready = true;
   emit();
-  for (const s of shots) if (!s.thumb || s.stale) queueThumb(s.id); // the app was closed before these were drawn
-  for (const s of shots.filter((s) => unclean(s.edits) && !waiting.has(s.id)).slice(0, 12).reverse()) toClean.add(s.id); // or before these were cleaned
+  for (const s of shots) if (!s.thumb) queueThumb(s.id); // the app was closed before these were drawn
+  for (const s of shots.filter((s) => (s.stale || unclean(s.edits)) && !waiting.has(s.id)).slice(0, 12).reverse()) toClean.add(s.id); // or before these were cleaned
   if (!working && toClean.size) void work();
 }
 bus?.addEventListener('message', async ({ data: { n, k } }: MessageEvent<{ n: Name; k: string }>) => {
@@ -130,16 +130,20 @@ export async function getFiles(id: string): Promise<ShotFiles | undefined> {
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
 
-export async function addShot(o: { blob: Blob; heic?: Blob; name: string; source: Shot['source']; edits?: Edits; w: number; h: number; exif?: string; createdAt?: number }): Promise<Shot> {
+export async function addShot(o: { blob: Blob; heic?: Blob; name: string; source: Shot['source']; edits?: Edits; /** What the viewfinder showed: the real one is drawn when the camera is closed */ thumb?: Blob; w: number; h: number; exif?: string; createdAt?: number }): Promise<Shot> {
   const now = Date.now();
-  const s: Shot = { id: uid(), name: o.name, createdAt: o.createdAt ?? now, updatedAt: now, w: o.w, h: o.h, source: o.source, edits: o.edits ?? defaultEdits(), exif: o.exif };
+  const s: Shot = { id: uid(), name: o.name, createdAt: o.createdAt ?? now, updatedAt: now, w: o.w, h: o.h, source: o.source, edits: o.edits ?? defaultEdits(), exif: o.exif, ...(o.thumb && { thumb: o.thumb, stale: true }) };
   await put('files', s.id, { original: o.blob, ...(o.heic && { heic: o.heic }) } satisfies ShotFiles);
   await putShot(s);
   shots = [s, ...shots];
   lastShot = now;
   emit();
   void navigator.storage?.persist?.().catch(() => false); // ask the browser not to evict the photos
-  queueThumb(s.id);
+  if (!s.thumb) queueThumb(s.id);
+  else {
+    toClean.add(s.id);
+    if (!working) void work();
+  }
   return s;
 }
 
@@ -261,11 +265,11 @@ async function develop(id: string) {
   window.addEventListener('hashchange', stop);
   try {
     let s = getShot(id);
-    if (!s || (!draw && !unclean(s.edits))) return;
+    if (!s || (!draw && !s.stale && !unclean(s.edits))) return;
     const f = await getFiles(id);
     if (!f) throw new Error('missing');
     ses = await PhotoSession.open(f.original, f.ai);
-    if (draw) {
+    if (draw || !unclean(s.edits)) {
       const thumb = await ses.thumbnail(s.edits);
       await updateShot(id, { thumb, stale: getShot(id)?.edits !== s.edits });
       noThumb.delete(id);

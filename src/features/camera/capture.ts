@@ -1,3 +1,4 @@
+import type { LiveEngine, LiveOptions } from '../../engine/liveEngine';
 import type { Ratio } from '../../lib/settings';
 
 /** Largest centred crop (0..1) of a w x h frame with the given ratio and digital zoom. Ratios follow the frame orientation. */
@@ -35,6 +36,15 @@ async function sharpest(video: HTMLVideoElement): Promise<ImageBitmap> {
 }
 
 /** Full sensor still when the browser has ImageCapture (Android Chrome), otherwise the full-size video frame (iOS). */
+/** The viewfinder as a thumbnail: to draw one from the shot itself would hold the picture for a second */
+export async function thumbOf(eng: LiveEngine, video: HTMLVideoElement, o: LiveOptions): Promise<Blob | undefined> {
+  eng.draw(video, { ...o, zebra: 0, peaking: false }, performance.now(), false);
+  const { canvas } = eng, k = Math.min(1, 512 / Math.max(canvas.width, canvas.height)), cv = Object.assign(document.createElement('canvas'), { width: Math.round(canvas.width * k), height: Math.round(canvas.height * k) }), g = cv.getContext('2d')!;
+  if (o.mirror) g.setTransform(-1, 0, 0, 1, cv.width, 0);
+  g.drawImage(canvas, 0, 0, cv.width, cv.height);
+  return new Promise((ok) => cv.toBlob((b) => ok(b ?? undefined), 'image/jpeg', 0.82));
+}
+
 export async function takeStill(video: HTMLVideoElement, track: MediaStreamTrack | null, ratio: Ratio, zoom: number): Promise<{ blob: Blob; w: number; h: number; native: boolean }> {
   let src: ImageBitmap | HTMLVideoElement = video, w = video.videoWidth, h = video.videoHeight, blob: Blob | null = null;
   if (window.ImageCapture && track?.readyState === 'live') {

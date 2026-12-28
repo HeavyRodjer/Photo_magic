@@ -354,6 +354,7 @@ export class LensLight {
     for (const k of this.known) k.th += Math.PI / 2;
     this.trails = [];
     this.glares = [];
+    this.copies.scale(0);
     this.before = null;
     this.next = 0;
   }
@@ -366,6 +367,7 @@ export class LensLight {
       const z = (was.crop[2] * w) / (was.w * crop[2]), to = (p: { x: number; y: number }) => { p.x = (((p.x / was.w) * was.crop[2] + was.crop[0] - crop[0]) / crop[2]) * w; p.y = (((p.y / was.h) * was.crop[3] + was.crop[1] - crop[1]) / crop[3]) * h; };
       for (const t of this.trails) { to(t); t.len *= z; t.sb *= (z * Math.max(was.w, was.h)) / f.D; }
       for (const g of this.glares) { to(g); g.r *= z; g.core *= z; g.size *= z; }
+      this.copies.scale(z);
       this.before = null;
     }
     this.lamps += (f.lamps - this.lamps) * (this.last ? 1 - Math.exp((this.last - now) / 700) : 1);

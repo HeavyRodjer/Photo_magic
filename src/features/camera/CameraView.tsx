@@ -16,7 +16,7 @@ import { useImport } from '../library/useImport';
 import { Thumb } from '../library/Thumb';
 import { LookStrip } from '../editor/LookStrip';
 import { saveBlob } from '../editor/ExportSheet';
-import { cropFor, takeStill } from './capture';
+import { cropFor, takeStill, thumbOf } from './capture';
 import { GridOverlay, HistogramView, LevelOverlay } from './overlays';
 import { useCamera, type Facing } from './useCamera';
 import { useRecorder, type Clip } from './useRecorder';
@@ -253,6 +253,7 @@ export function CameraView() {
       setBlink((b) => b + 1);
       hold(8000);
       const { th, far, star, hold: glow } = engine.current?.seen ?? { th: [], far: [], star: 0, hold: 0 };
+      const small = engine.current && !engine.current.lost ? thumbOf(engine.current, video.current!, opts.current).catch(() => undefined) : undefined;
       const shot = await takeStill(video.current!, cam.track.current, s.ratio, digital);
       navigator.vibrate?.(12);
       if (torch) void apply({ torch: (torch = false) });
@@ -271,7 +272,7 @@ export function CameraView() {
         }
       }
       const d = new Date(), p = (v: number) => String(v).padStart(2, '0');
-      const saved = await addShot({ blob: shot.blob, w: shot.w, h: shot.h, source: 'camera', edits: e, name: `OL_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}` });
+      const saved = await addShot({ blob: shot.blob, w: shot.w, h: shot.h, source: 'camera', edits: e, thumb: await small, name: `OL_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}` });
       if (isUnsaved(saved.id)) setNote(`${t.unsaved} 1`);
     } catch {
       setNote(t.captureFail);

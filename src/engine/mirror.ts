@@ -41,14 +41,19 @@ const grey = ({ w, h, d }: Lin) => { const y = new Float32Array(w * h); for (let
 /** Near the middle a lamp and its copy cannot be told apart */
 const apart = (l: Lamp, { w, h }: Lin) => Math.hypot(w - 2 * l.x, h - 2 * l.y) > Math.max(w, h) * 0.07;
 
+/** Once the point is known: not on a lamp itself */
+const free = (x: number, y: number, lamps: Lamp[], D: number) => lamps.every((l) => Math.hypot(l.x - x, l.y - y) > l.r * 1.5 + D * 0.008);
+
 /** The common point: how far the copies lie from the places right opposite, and how likely that is chance */
 export function commonPoint(img: Lin, lamps: Lamp[], y = grey(img), log?: (...a: unknown[]) => void) {
   const { w, h } = img, D = Math.max(w, h), reach = D * REACH, near = Math.max(1.5, D * NEAR);
   const seen = lamps.filter((l) => apart(l, img)).map((l) => ({ l, s: specks(img, y, w - l.x, h - l.y, reach).filter((s) => !lamps.some((q) => Math.hypot(q.x - s.x, q.y - s.y) < q.r * 1.5 + D * 0.012)).map((s) => ({ ...s, dx: s.x - (w - l.x), dy: s.y - (h - l.y) })) }));
   let best = { dx: 0, dy: 0, n: 0, odds: Infinity };
-  for (const only of [false, true]) {
-    const pool = only ? seen.map((e) => ({ l: e.l, s: e.s.filter((s) => s.green) })) : seen, all = pool.reduce((t, e) => t + e.s.length, 0);
+  // Among all specks, among the green ones, and around a green one
+  for (const [only, from] of [[false, false], [true, true], [false, true]]) {
+    const pool = only ? seen.map((e) => ({ l: e.l, s: e.s.filter((s) => s.green) })) : seen, all = pool.reduce((t, e) => t + e.s.filter((s) => s.green || !from).length, 0);
     for (const a of pool) for (const s of a.s) {
+      if (from && !s.green) continue;
       let { dx, dy } = s, n = 0, chance = 0;
       for (let turn = 0; turn < 2; turn++) {
         let sx = 0, sy = 0;
@@ -68,14 +73,14 @@ export function commonPoint(img: Lin, lamps: Lamp[], y = grey(img), log?: (...a:
     }
   }
   log?.('lamps', lamps.length, 'cand', seen.map((e) => e.s.length).join(), 'green', seen.map((e) => e.s.filter((s) => s.green).length).join(), best.n && `off ${(best.dx / D).toFixed(4)},${(best.dy / D).toFixed(4)} n ${best.n} odds ${best.odds.toExponential(1)}`);
-  return { ...best, copies: seen.flatMap((e) => e.s.filter((q) => Math.hypot(q.dx - best.dx, q.dy - best.dy) < near).slice(0, 1)) };
+  return { ...best, seen, copies: seen.flatMap((e) => e.s.filter((q) => Math.hypot(q.dx - best.dx, q.dy - best.dy) < near).slice(0, 1)) };
 }
 
 /** All copies of lamps in a photo; `lamps` only have to prove the common point, then the rest is looked for */
 export function mirrored(img: Lin, lamps: Lamp[], log?: (...a: unknown[]) => void): Speck[] {
   const y = grey(img), at = commonPoint(img, lamps, y, log);
   if (at.odds > 0.005) return [];
-  const near = Math.max(img.w, img.h) * NEAR, out: Speck[] = [...at.copies], faint = findLights(img, 88, 32).filter((l) => apart(l, img));
+  const near = Math.max(img.w, img.h) * NEAR, out: Speck[] = [...at.copies], faint = [...lamps, ...findLights(img, 88, 32)].filter((l) => free(img.w - l.x + at.dx, img.h - l.y + at.dy, lamps, Math.max(img.w, img.h)));
   const most = Math.max(...out.map((s) => s.r));
   for (const l of faint) for (const s of specks(img, y, img.w - l.x + at.dx, img.h - l.y + at.dy, near).slice(0, 1)) if (s.r < most * 1.6 && !out.some((o) => Math.hypot(o.x - s.x, o.y - s.y) < o.r + s.r + 3)) out.push(s);
   return out.slice(0, 24);
@@ -86,31 +91,45 @@ export class Copies {
   /** Copies in the frame: x, y, r in pixels of it */
   marks: (Speck & { life: number })[] = [];
   private at: { dx: number; dy: number } | null = null;
-  private guess: { dx: number; dy: number; x: number; y: number; n: number; times: number } | null = null;
+  /** Points that are being tried: how likely each is chance, and where its lamps were */
+  private tries: { dx: number; dy: number; odds: number; been: Lamp[] }[] = [];
   private lost = 0;
+  /** The picture is `z` times larger now; 0: the phone was turned, and the point has to be proven again */
+  scale(z: number) {
+    this.marks = [];
+    this.tries = [];
+    if (this.at) this.at = z ? { dx: this.at.dx * z, dy: this.at.dy * z } : null;
+  }
   update(img: Lin, lamps: Lamp[], search: boolean, log?: (...a: unknown[]) => void) {
     const { w, h } = img, D = Math.max(w, h), near = Math.max(1.5, D * NEAR);
     if (!this.at && !search) return;
     const y = grey(img);
     if (search && (!this.at || this.lost > 3)) {
-      const c = commonPoint(img, lamps, y, log), x = lamps.reduce((s, l) => s + l.x, 0) / lamps.length, v = lamps.reduce((s, l) => s + l.y, 0) / lamps.length, g = this.guess;
-      const same = g && g.n === lamps.length && Math.hypot(g.dx - c.dx, g.dy - c.dy) < near * 1.5;
-      // A thing of the scene moves with the lamps, a copy the other way: when the camera has moved and the point is still the same, that is proof
-      const again = same && c.odds < 0.05 && Math.hypot(g.x - x, g.y - v) > D * 0.02;
-      if (c.odds < 0.0002 || (again && g.times > 1)) { this.at = { dx: c.dx, dy: c.dy }; this.lost = 0; }
-      else { if (this.lost > 3) this.at = null; if (again || (c.odds < 0.05 && !same)) this.guess = { dx: c.dx, dy: c.dy, x, y: v, n: lamps.length, times: again ? g.times + 1 : 0 }; }
+      const c = commonPoint(img, lamps, y, log);
+      // A thing of the scene moves with the lamps, a copy the other way: when the camera has moved and the point is still the same, that is proof. Only green specks count: others are everywhere
+      const all = c.seen.flatMap((e) => e.s.filter((s) => s.green).map((s) => ({ l: e.l, s }))), chance = Math.max(0.01, all.length * (near / (D * REACH)) ** 2);
+      for (const t of this.tries) {
+        const hits = all.filter(({ s }) => Math.hypot(s.dx - t.dx, s.dy - t.dy) < near), hit = hits.find(({ l }) => t.been.every((b) => Math.hypot(b.x - l.x, b.y - l.y) > D * 0.012));
+        if (hit) { t.odds *= chance; t.been.push(hit.l); t.dx += (hit.s.dx - t.dx) / t.been.length; t.dy += (hit.s.dy - t.dy) / t.been.length; }
+        else if (all.length && !hits.length) t.odds *= 2;
+      }
+      for (const { l, s } of all) if (!this.tries.some((t) => Math.hypot(s.dx - t.dx, s.dy - t.dy) < near)) this.tries.push({ dx: s.dx, dy: s.dy, odds: 1, been: [l] });
+      this.tries = this.tries.filter((t) => t.odds < 3).sort((a, b) => a.odds - b.odds).slice(0, 24);
+      const won = c.odds < 0.0002 ? c : this.tries.find((t) => t.odds < 0.0002);
+      if (won) { this.at = { dx: won.dx, dy: won.dy }; this.lost = 0; this.tries = []; }
     }
     const { at } = this, old = this.marks;
     this.marks = [];
     if (!at) return;
     let sx = 0, sy = 0, n = 0;
     for (const l of lamps) {
-      if (!apart(l, img)) continue;
-      const px = w - l.x + at.dx, py = h - l.y + at.dy, s = specks(img, y, px, py, near * 1.6).filter((q) => q.r > 0)[0], was = old.filter((o) => Math.hypot(o.x - px, o.y - py) < D * 0.03).sort((a, b) => Math.hypot(a.x - px, a.y - py) - Math.hypot(b.x - px, b.y - py))[0];
-      if (s) { this.marks.push({ ...s, r: was ? was.r * 0.7 + s.r * 0.3 : s.r, life: 1 }); sx += s.x - px; sy += s.y - py; n++; }
+      const px = w - l.x + at.dx, py = h - l.y + at.dy;
+      if (!free(px, py, lamps, D)) continue;
+      const s = specks(img, y, px, py, near * 1.6).filter((q) => q.r > 0)[0], was = old.filter((o) => Math.hypot(o.x - px, o.y - py) < D * 0.03).sort((a, b) => Math.hypot(a.x - px, a.y - py) - Math.hypot(b.x - px, b.y - py))[0];
+      if (s) { this.marks.push({ ...s, r: was ? was.r * 0.7 + s.r * 0.3 : s.r, life: 1 }); const k = s.green ? 0.4 : 0.05; sx += (s.x - px) * k; sy += (s.y - py) * k; n++; }
       else if (was && was.life > 0.3) this.marks.push({ ...was, x: px, y: py, life: was.life - 0.12 });
     }
-    if (n) { at.dx += (sx / n) * 0.4; at.dy += (sy / n) * 0.4; }
+    if (n) { at.dx += sx / n; at.dy += sy / n; }
     if (search) this.lost = n ? 0 : this.lost + 1;
   }
 }
