@@ -6,6 +6,8 @@
 
 **▶ Live demo:** https://opticlab-6u7.pages.dev (best opened on a phone)
 
+> 🚧 **In development.** The app works, but it is still being built and tested on real phones, so things change often. Found a problem? Please open an issue.
+
 <p>
   <img src="docs/screenshots/camera.png" width="23%" alt="Camera with histogram, grid and manual controls" />
   <img src="docs/screenshots/clean.png" width="23%" alt="Before and after: a light streak removed" />
@@ -107,7 +109,9 @@ Photos in the screenshots are CC0 from Wikimedia Commons: [Bat house](https://co
 - Луки, власні пресети, світло, чіткість, шумодав, колір, експорт у повній роздільності (EXIF у JPEG).
 - Інтерфейс українською та англійською.
 
-Смуги прибираються після знімка: у живій картинці камери їх поки видно. Дуже широка або райдужна смуга може лишити слабкий слід: для цього є ручні інструменти.
+> 🚧 **У розробці.** Застосунок працює, але його ще доробляють і тестують на справжніх телефонах, тож усе часто змінюється.
+
+Прямі смуги від ламп зникають уже у видошукачі. Смуги від сонця та слабкі залишки прибираються після знімка. Дуже широка або райдужна смуга може лишити слабкий слід: для цього є ручні інструменти.
 
 **Запуск:** `npm install && npm run dev` → http://localhost:5173. **З телефона в тій самій Wi-Fi:** `npm run dev:lan`, відкрийте адресу `Network` з консолі й прийміть попередження про сертифікат.
 
