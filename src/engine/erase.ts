@@ -965,7 +965,7 @@ export class Eraser {
   /** The mint copy of a lamp: its light has one colour, so at every place just as much of it goes as makes the colour like that around it. */
   /** The light the viewfinder took away as well */
   private smear(op: Extract<EraseOp, { kind: 'smear' }>) {
-    const { w, h } = this.cur, f = smearLight(this.cur, op.th, op.far);
+    const { w, h } = this.cur, f = smearLight(this.cur, op.th, op.far, op.star);
     if (!f) return;
     const { d } = this.cur, clean = without(d, f);
     this.before[this.before.length - 1] = { x0: 0, y0: 0, w, h, cur: d.slice(), fill: this.fill.slice(), low: this.low.slice() };

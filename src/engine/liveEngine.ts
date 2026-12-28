@@ -3,7 +3,7 @@ import { LUT_N, lookById, lookUniforms, lutFor } from './look';
 import { gradeGain } from './params';
 import * as S from './shaders';
 import { work, type LensJob, type LensResult } from './lens.worker';
-import { LensLight, SMALL, type Far } from './smear';
+import { GLARES, LensLight, SMALL, TILE_H, TILE_W, type Far } from './smear';
 
 export interface LiveOptions {
   /** Crop of the video frame: x, y, w, h (0..1): aspect ratio + digital zoom */
@@ -48,7 +48,13 @@ export class LiveEngine {
   private copies: number[] = [];
   private flat: boolean | null = null;
   private turned = false;
-  private smear: Tex | null = null;
+  /** What the search has found: the light of the lamps, and that from over the border */
+  private tiles: Tex | null = null;
+  private rest: Tex | null = null;
+  /** This frame: small, where its lamps are, and the light to take away */
+  private view: Tex | null = null;
+  private spots: Tex | null = null;
+  private light: Tex | null = null;
   private tiny: Tex | null = null;
   private full: Tex | null = null;
   /** Copies of 128 px: this frame, the one the streaks were found in, the one that is being searched; and their crops */
@@ -91,8 +97,8 @@ export class LiveEngine {
   }
 
   /** What the shot needs to look like the viewfinder */
-  get seen(): { th: number[]; far: Far[]; hold: number } {
-    return { th: this.lens?.th ?? [], far: this.lens?.far ?? [], hold: held(this.lamps) };
+  get seen(): { th: number[]; far: Far[]; star: number; hold: number } {
+    return { th: this.lens?.th ?? [], far: this.lens?.far ?? [], star: this.lens?.star ?? 0, hold: held(this.lamps) };
   }
 
   /** The visible part of the frame made small */
@@ -106,9 +112,10 @@ export class LiveEngine {
     if (this.busy) this.due = Math.max(this.due, this.last + (this.last - this.asked.time) / 2); // a slow phone rests in between: the found light goes with the picture anyway
     this.asked = null;
     this.lens = r;
-    this.streaky = !!r.px && !this.turned; // from before the turn
+    this.streaky = !!(r.px || r.tiles) && !this.turned; // from before the turn
     this.copies = this.turned ? [] : r.copies;
-    if (r.px) this.smear = this.g.image(new ImageData(r.px, r.w, r.h), r.w, r.h, this.smear ?? undefined);
+    if (r.px) this.rest = this.g.image(new ImageData(r.px, r.w, r.h), r.w, r.h, this.rest ?? undefined);
+    if (r.tiles) this.tiles = this.g.image(new ImageData(r.tiles, TILE_W + 1, TILE_H * GLARES), TILE_W + 1, TILE_H * GLARES, this.tiles ?? undefined);
     if (!this.busy) return;
     [this.ref, this.next] = [this.next, this.ref];
     this.at = this.nextAt;
@@ -166,6 +173,12 @@ export class LiveEngine {
     this.best = g.ensure(this.best, 1, 1);
     g.pass(g.program('shift', S.SHIFT), this.cost, { uNow: this.now!, uRef: ref, uPx: [1 / ref.w, 1 / ref.h], uMove: this.move });
     g.pass(g.program('best', S.BEST), this.best, { uCost: this.cost });
+    this.view = this.shrink(this.view, crop, vw, vh);
+    this.spots = g.ensure(this.spots, GLARES, 1);
+    this.light = g.ensure(this.light, this.view.w, this.view.h, false);
+    const all = (l: number[] = []) => l.concat(new Array<number>(GLARES * 4 - l.length).fill(0)), glares = this.lens?.glares ?? [], u = { uView: this.view, uShift: this.best, uMove: this.move, uPx: [1 / this.view.w, 1 / this.view.h], uTiny: [1 / ref.w, 1 / ref.h], uGlare: all(glares), uBright: all(this.lens?.bright) };
+    g.pass(g.program('spots', S.SPOTS), this.spots, u);
+    g.pass(g.program('light', S.LIGHT), this.light, { ...u, uSpots: this.spots, uTiles: this.tiles ?? this.view, uRest: this.rest ?? this.view, uLamps: glares.length / 4, uBorder: !!this.lens?.px, uScale: Math.max(crop[2] * vw, crop[3] * vh) / Math.max(at[2] * vw, at[3] * vh) });
   }
 
   draw(video: HTMLVideoElement, o: LiveOptions, time: number, wantHistogram: boolean): Histogram | null {
@@ -190,7 +203,7 @@ export class LiveEngine {
     const uniforms = {
       uVid: this.vid, uGlowT: this.glowB, uCrop: o.crop, uPx: [1 / vw, 1 / vh] as const, uGain: gain, uMirror: o.mirror,
       uTime: time / 1000, uOut: [this.canvas.width, this.canvas.height] as const,
-      uClean: o.clean && this.streaky, uSmear: this.smear ?? this.vid, uShift: this.best ?? this.vid, uMove: this.move, uTiny: this.ref ? [1 / this.ref.w, 1 / this.ref.h] as const : [0, 0] as const, uHold: hold / 100, uCopies: o.clean ? this.copies.length / 4 : 0, uCopy: this.copies.concat(new Array<number>(32 - this.copies.length).fill(0)),
+      uClean: o.clean && this.streaky, uLight: this.light ?? this.vid, uShift: this.best ?? this.vid, uMove: this.move, uTiny: this.ref ? [1 / this.ref.w, 1 / this.ref.h] as const : [0, 0] as const, uHold: hold / 100, uCopies: o.clean ? this.copies.length / 4 : 0, uCopy: this.copies.concat(new Array<number>(32 - this.copies.length).fill(0)),
       ...lookUniforms(look, o.amount, aspect, this.lut(o.look)),
     };
     const prog = g.program('live', S.LIVE);

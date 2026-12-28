@@ -11,7 +11,7 @@ import { PhotoEngine } from './photoEngine';
 import { findRays, foggy } from './rays';
 import { findLit } from './lit';
 import { mirrored } from './mirror';
-import { lampsIn, lampsOf, smearIn } from './smear';
+import { lampsIn, lampsOf, smearIn, starry } from './smear';
 import { findStreaks, findThreads, findWeak, StreakFinder } from './streaks';
 
 export const PROXY = 2048;
@@ -307,7 +307,7 @@ export class PhotoSession {
     if (this.gone.signal.aborted) return found;
     // Last, what the viewfinder saw and the search did not. A photo from elsewhere is looked at in the same way when the search has found nothing
     const smear = e.flare.smear ?? (found.length || e.flare.held ? [] : smearIn(this.lin, this.people));
-    const { w, h } = this.lin, D = Math.max(w, h), have = found.flatMap((o) => (o.kind === 'spot' ? [o] : [])), more: EraseOp[] = smear.length ? [{ kind: 'smear', th: smear, far, auto: true }] : [];
+    const { w, h } = this.lin, D = Math.max(w, h), have = found.flatMap((o) => (o.kind === 'spot' ? [o] : [])), star = e.flare.star ?? starry(this.eraser.image, this.people), more: EraseOp[] = smear.length || star ? [{ kind: 'smear', th: smear, far, star, auto: true }] : [];
     // Copies of the lamps between the lenses need no streaks
     for (const s of mirrored(this.lin, lampsOf(this.lin))) if (this.people[(s.y | 0) * w + (s.x | 0)] < 9 && !have.some((o) => Math.hypot(o.at[0] * w - s.x, o.at[1] * h - s.y) < o.r * D + s.r)) more.push({ kind: 'spot', at: [s.x / w, s.y / h], r: s.r / D, auto: true, plain: true });
     if (!more.length) return found;

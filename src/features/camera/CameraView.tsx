@@ -252,7 +252,7 @@ export function CameraView() {
       }
       setBlink((b) => b + 1);
       hold(8000);
-      const { th, far, hold: glow } = engine.current?.seen ?? { th: [], far: [], hold: 0 };
+      const { th, far, star, hold: glow } = engine.current?.seen ?? { th: [], far: [], star: 0, hold: 0 };
       const shot = await takeStill(video.current!, cam.track.current, s.ratio, digital);
       navigator.vibrate?.(12);
       if (torch) void apply({ torch: (torch = false) });
@@ -265,9 +265,9 @@ export function CameraView() {
         // The same as it was seen: without the streaks and held back
         e.flare.held = [{ hold: 0 }, { hold: glow }];
         e.grade.hold = glow;
-        if (th.length) {
-          Object.assign(e.flare, { smear: th, far });
-          e.erase = [{ kind: 'smear', th, far, auto: true }];
+        if (th.length || star) {
+          Object.assign(e.flare, { smear: th, star, far });
+          e.erase = [{ kind: 'smear', th, far, star, auto: true }];
         }
       }
       const d = new Date(), p = (v: number) => String(v).padStart(2, '0');

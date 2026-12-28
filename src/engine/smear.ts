@@ -1,5 +1,6 @@
 import { findLights, type Lin } from './analysis';
 import { Copies, type Lamp } from './mirror';
+import { ringAt, shine, spokes, starAt, starOf, type Star } from './star';
 
 // Streaks of a smeared lens for the live viewfinder. A smear draws every lamp out in the same direction and to both sides, so
 // a few lamps (or a few frames) prove the direction, and then the light along it is measured anew in every frame at each lamp
@@ -21,6 +22,9 @@ interface Side { th: number; sb: number; len: number; q: number; root: number; p
 export interface Trail { x: number; y: number; th: number; sb: number; len: number; k: number; /** its lamp is outside the frame: it comes in here */ edge?: boolean; /** its lamp is outside this part of the frame, seen only without the zoom */ out?: boolean }
 /** Such a trail for the photo: x, y, sb, len as shares of the picture, th, k */
 export type Far = [x: number, y: number, th: number, sb: number, len: number, k: number];
+/** The light of one lamp for the viewfinder: all its streaks and rays, TILE_W angles on each of TILE_H rings from the lamp out to `r` */
+export interface Glare { x: number; y: number; r: number; /** half of the box its white core is measured in */ core: number; /** its size, and how bright it is */ size: number; bright: number; tile: Float32Array; star?: Star; /** when its lamp was last seen in the frame, and when a search last found its light */ seen: number; found: number }
+export const GLARES = 8, TILE_W = 720, TILE_H = 48;
 const far = (t: Far, w: number, h: number): Trail => ({ x: t[0] * w, y: t[1] * h, th: t[2], sb: t[3], len: t[4] * Math.max(w, h), k: t[5], out: true });
 
 const ramp = (a: number, b: number, x: number) => Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -223,6 +227,11 @@ export class Frame {
     return out;
   }
 
+  /** The stars of the strongest lamps in this picture without its streaks */
+  stars(d: Float32Array, known: number): { l: Bulb; s: Star }[] {
+    return this.bulbs.filter((b) => b.round && b.r >= this.D * 0.0042).sort((a, b) => b.r - a.r).slice(0, 3).flatMap((l) => { const s = starOf({ ...this.img, d }, l, known); return s ? [{ l, s }] : []; });
+  }
+
   /** The light of the streaks in this frame, linear RGB */
   light(trails: Trail[]): Float32Array {
     const { D, img: { w, h } } = this, out = new Float32Array(w * h * 3);
@@ -328,7 +337,12 @@ export class LensLight {
   readonly copies = new Copies();
   private next = 0;
   private last = 0;
-  private w = 0;
+  private size: { w: number; h: number; crop: number[] } | null = null;
+  /** The rays of this lens are proven, 0..1 */
+  star = 0;
+  private stars: { l: Bulb; s: Star }[] = [];
+  glares: Glare[] = [];
+  private before: { y: Float32Array; w: number; h: number } | null = null;
   /** Lamps in the frame, 0..1, changing slowly */
   lamps = 0;
   /** Directions that are sure by now */
@@ -339,15 +353,23 @@ export class LensLight {
   turn() {
     for (const k of this.known) k.th += Math.PI / 2;
     this.trails = [];
+    this.glares = [];
+    this.before = null;
     this.next = 0;
   }
   /** The light to take away from this frame, or null when there is none. `now` in ms; Infinity = search in any case (a still).
    *  `whole`: the frame without the zoom, when `img` is only the part `crop` (x, y, w, h, 0..1) of it */
-  update(img: Lin, now: number, whole?: () => Lin, crop = [0, 0, 1, 1]): Float32Array | null {
-    const f = new Frame(img), z = img.w / (this.w || img.w);
-    this.w = img.w;
-    if (z !== 1) for (const t of this.trails) { t.x *= z; t.y *= z; t.len *= z; } // the copy got smaller
+  update(img: Lin, now: number, whole?: () => Lin, crop = [0, 0, 1, 1], apart = false): Float32Array | null {
+    const f = new Frame(img), { w, h } = img, was = this.size ?? { w, h, crop };
+    this.size = { w, h, crop };
+    if (was.w !== w || was.h !== h || Math.abs(was.crop[2] - crop[2]) > 1e-3) { // the copy got smaller, or the zoom has changed
+      const z = (was.crop[2] * w) / (was.w * crop[2]), to = (p: { x: number; y: number }) => { p.x = (((p.x / was.w) * was.crop[2] + was.crop[0] - crop[0]) / crop[2]) * w; p.y = (((p.y / was.h) * was.crop[3] + was.crop[1] - crop[1]) / crop[3]) * h; };
+      for (const t of this.trails) { to(t); t.len *= z; t.sb *= (z * Math.max(was.w, was.h)) / f.D; }
+      for (const g of this.glares) { to(g); g.r *= z; g.core *= z; g.size *= z; }
+      this.before = null;
+    }
     this.lamps += (f.lamps - this.lamps) * (this.last ? 1 - Math.exp((this.last - now) / 700) : 1);
+    const by = apart ? this.moved(f) : ([0, 0] as [number, number]), fast = !!this.last && Math.hypot(...by) / Math.max(1, now - this.last) > (f.D / SMALL) * 0.22; // so fast that lamps are drawn out by the movement itself: nothing is learned from that
     this.last = now;
     f.without(this.trails);
     // The same lamps a moment later
@@ -360,23 +382,28 @@ export class LensLight {
       return b ? [{ ...t, x: b.x, y: b.y }] : [];
     });
     const there = [...moved.values()].filter(Boolean).length;
-    if (there * 2 < moved.size) this.next = now; // the picture went too far since the last frame: looked for at once
-    this.copies.update(img, f.bulbs, now >= this.next);
-    if (now >= this.next) {
+    if (there * 2 < moved.size) this.next = Math.min(this.next, now); // the picture went too far since the last frame: looked for at once
+    if (this.star > 0.5 && this.next - now < 200 && f.bulbs.some((b) => b.round && b.r >= f.D * 0.0042 && !nearest(this.glares, b, f.D * 0.06))) this.next = Math.min(this.next, now); // a strong lamp has come in
+    const search = now >= this.next && (!fast || now - this.next > 600);
+    this.copies.update(img, f.bulbs, search);
+    if (search) {
       const all = whole ? new Frame(whole()) : f, seen = all.drifts().filter((d) => d.sure > 0.1), left = [...seen], first = !this.known.length;
       for (const k of this.known) {
         const i = left.findIndex((d) => between(d.th, k.th) < 9), d = i < 0 ? null : left.splice(i, 1)[0];
         // Lamps may leave the frame for a while: without any lamp nothing is learned and little is forgotten
-        if (d) { k.th += ((((d.th - k.th) / DEG + 90) % 180 + 180) % 180 - 90) * DEG * 0.3; k.sure += (Math.max(d.sure, k.sure * 0.9) - k.sure) * 0.5 + d.sure * 0.15; k.proof = Math.max(k.proof, d.proof); } else k.sure *= all.bulbs.length ? 0.85 : 0.98;
+        if (d) { k.th += ((((d.th - k.th) / DEG + 90) % 180 + 180) % 180 - 90) * DEG * 0.3; k.sure += (Math.max(d.sure, k.sure * 0.9) - k.sure) * 0.5 + d.sure * 0.15; k.proof = fast ? k.proof : Math.max(k.proof, d.proof); } else k.sure *= all.bulbs.length ? 0.85 : 0.98;
         k.sure = Math.min(1, k.sure);
       }
-      for (const d of left) this.known.push({ ...d, sure: d.sure * (first ? 1 : 0.5) });
+      if (!fast) for (const d of left) this.known.push({ ...d, sure: d.sure * (first ? 1 : 0.5) });
       this.known = this.known.filter((k) => k.sure > 0.05).sort((a, b) => b.sure - a.sure).slice(0, 6);
       const drifts = this.drifts;
-      this.far = drifts.length && whole ? all.trails(drifts).map((t): Far => [(t.x / all.img.w - crop[0]) / crop[2], (t.y / all.img.h - crop[1]) / crop[3], t.th, (t.sb * all.D * img.w) / (all.img.w * crop[2] * f.D), (t.len * img.w) / (all.img.w * crop[2] * f.D), t.k]).filter(([x, y]) => x < 0 || y < 0 || x > 1 || y > 1) : [];
+      // Zoomed in, a lamp outside still sends its rays into the picture
+      const beyond = whole ? all.stars(all.img.d, this.star) : [];
+      if (!fast) this.star = Math.max(this.star, ...beyond.map((o) => o.s.proof));
+      this.far = whole ? [...all.trails(drifts), ...beyond.flatMap(({ l, s }) => spokes(s).map(({ th, len }): Trail => ({ x: l.x, y: l.y, th, sb: 0.018, len, k: Math.max(s.proof, this.star) })))].map((t): Far => [(t.x / all.img.w - crop[0]) / crop[2], (t.y / all.img.h - crop[1]) / crop[3], t.th, (t.sb * all.D * img.w) / (all.img.w * crop[2] * f.D), (t.len * img.w) / (all.img.w * crop[2] * f.D), t.k]).filter(([x, y]) => x < 0 || y < 0 || x > 1 || y > 1) : [];
       const out = this.far.map((t) => far(t, img.w, img.h));
       f.without(out);
-      const own = drifts.length ? [...f.trails(drifts), ...out] : [], next = drifts.length ? [...own, ...f.strangers(drifts, own)] : [];
+      const own = [...f.trails(drifts), ...out], next = [...own, ...f.strangers(drifts, own)];
       if (this.trails.length) {
         // No sudden jumps: a streak comes and goes over a few searches
         const old = [...this.trails];
@@ -384,13 +411,91 @@ export class LensLight {
           const i = old.findIndex((o) => !o.edge === !t.edge && !o.out === !t.out && Math.hypot(o.x - t.x, o.y - t.y) < f.D * 0.05 && Math.cos(o.th - t.th) > 0.95), was = i < 0 ? null : old.splice(i, 1)[0];
           t.k = was ? was.k + (t.k - was.k) * 0.6 : t.k * 0.5;
         }
-        if (drifts.length) for (const o of old) if ((o.k *= 0.75) > 0.15) next.push(o);
+        if (next.length) for (const o of old) if ((o.k *= 0.75) > 0.15) next.push(o);
       }
       this.trails = next;
-      this.next = now + (drifts.length ? 330 : 160);
+      this.next = now + (drifts.length || this.star > 0.5 ? 330 : 160);
     }
-    return this.trails.length ? f.light(this.trails) : null;
+    const light = this.trails.length ? f.light(this.trails) : null;
+    if (search) {
+      const strong = f.bulbs.some((b) => b.round && b.r >= f.D * 0.0042);
+      this.stars = f.stars(light ? without(img.d, light) : img.d, this.star);
+      const proof = Math.max(0, ...this.stars.map(({ s }) => s.proof));
+      if (!fast) this.star = proof > this.star ? proof : strong ? Math.max(proof, this.star * 0.97) : this.star;
+    }
+    if (apart) return this.split(f, now, search, by);
+    if (!this.stars.length) return light;
+    const all = light ?? new Float32Array(img.d.length), bare = { ...img, d: light ? without(img.d, light) : img.d };
+    for (const { l, s } of this.stars) { const b = nearest(f.bulbs, l, f.D * 0.06); if (b) shine(all, bare, b, s); }
+    return all;
   }
+  /** The light of every lamp apart, around the lamp: the lens draws it the same wherever the lamp goes in the frame. Returns the rest, which has no lamp */
+  private split(f: Frame, now: number, search: boolean, by: [number, number]): Float32Array | null {
+    const { img, D } = f, { w, h } = img, was = this.glares.map((g) => ({ ...g, x: g.x + by[0], y: g.y + by[1] })), used = new Set<Glare>();
+    this.glares = [];
+    for (const l of [...f.bulbs].sort((a, b) => b.r - a.r)) {
+      const own = this.trails.filter((t) => !t.edge && !t.out && t.x === l.x && t.y === l.y), old = nearest(was, l, D * 0.05), star = search ? this.stars.find((o) => o.l === l)?.s : old?.star;
+      if ((!own.length && !(search && star)) || this.glares.length >= GLARES) continue;
+      const m = own.length ? f.light(own) : null, r = Math.min(D * 0.7, Math.max(star?.r1 ?? 0, ...own.map((t) => t.len * 1.25 + D * 0.01))), R = Math.max(D * 0.01, l.r * 1.4), size = Math.max(D * 0.006, l.r), bright = Math.max(0.05, disc(img, l.x, l.y, size)), [x, y] = core(img, l.x, l.y, R, bright), tile = new Float32Array(TILE_W * TILE_H * 3);
+      for (let i = 1; i < TILE_H; i++) for (let a = 0; a < TILE_W; a++) {
+        const p = ringAt(0, r, i, TILE_H), t = (a / TILE_W) * 2 * Math.PI, X = x + Math.cos(t) * p, Y = y + Math.sin(t) * p, u = X - 0.5, v = Y - 0.5, inside = u >= 0 && v >= 0 && u < w - 1 && v < h - 1, o = (i * TILE_W + a) * 3;
+        for (let q = 0; q < 3; q++) {
+          if (!inside) { tile[o + q] = tile[o + q - TILE_W * 3] * 0.93; continue; } // out of the frame it goes on
+          if (m) { const z = ((v | 0) * w + (u | 0)) * 3 + q, b = u % 1, c = v % 1; tile[o + q] = (m[z] * (1 - b) + m[z + 3] * b) * (1 - c) + (m[z + w * 3] * (1 - b) + m[z + w * 3 + 3] * b) * c; }
+          if (star) tile[o + q] += starAt(star, star.light, X - l.x, Y - l.y, q) * ramp(star.r0 * 0.5, star.r0, p);
+        }
+      }
+      if (old) for (let i = 0; i < TILE_H; i++) for (let a = 0; a < TILE_W * 3; a++) { // calm, and at the border what was seen before stays
+        const z = i * TILE_W * 3 + a, p = ringAt(0, r, i, TILE_H), e = p < old.r ? old.tile[Math.round((p / old.r) ** (1 / 1.5) * (TILE_H - 1)) * TILE_W * 3 + a] : 0;
+        tile[z] += (Math.max(e, tile[z]) - tile[z]) * 0.6;
+      }
+      this.glares.push({ x, y, r, core: R, size, bright, tile, star, seen: now, found: now });
+      if (old) used.add(old);
+    }
+    for (const g of was) if (!used.has(g) && this.glares.length < GLARES) {
+      const b = nearest(f.bulbs, g, D * 0.05), m = D * 0.03, out = !b && (g.x < m || g.y < m || g.x > w - m || g.y > h - m);
+      if (b) { [g.x, g.y] = core(img, b.x, b.y, g.core, g.bright); g.seen = now; }
+      // A lamp that has just gone out of the frame, or that one search has missed, still shines for a while
+      if (!search || (!nearest(this.glares, g, D * 0.06) && (out || b) && now - (out ? g.seen : g.found) < (out ? 2500 : 700) && Math.max(-g.x, -g.y, g.x - w, g.y - h) < g.r)) this.glares.push(g);
+    }
+    const rest = this.trails.filter((t) => t.edge || t.out || !nearest(this.glares, t, D * 0.03));
+    return rest.length ? f.light(rest) : null;
+  }
+  /** How far the picture has moved since the last frame, pixels */
+  private moved({ y, img }: Frame): [number, number] {
+    const K = 6, w = (img.w / K) | 0, h = (img.h / K) | 0, s = new Float32Array(w * h), b = this.before, N = 14;
+    for (let v = 0; v < h; v++) for (let u = 0; u < w; u++) { let m = 0; for (let j = 1; j < K; j += 2) for (let i = 1; i < K; i += 2) m += Math.min(0.6, y[(v * K + j) * img.w + u * K + i]); s[v * w + u] = Math.sqrt(m / 9); }
+    this.before = { y: s, w, h };
+    if (!b || b.w !== w || b.h !== h) return [0, 0];
+    const cost = (dx: number, dy: number) => {
+      let c = 0, n = 0;
+      for (let v = Math.max(0, dy); v < Math.min(h, h + dy); v += 2) for (let u = Math.max(0, dx); u < Math.min(w, w + dx); u += 2) { c += Math.min(0.2, Math.abs(s[v * w + u] - b.y[(v - dy) * w + u - dx])); n++; }
+      return c / n;
+    };
+    let best = cost(0, 0) * 0.97, X = 0, Y = 0;
+    for (let dy = -N; dy <= N; dy++) for (let dx = -N; dx <= N; dx++) { const c = cost(dx, dy); if (c < best) { best = c; X = dx; Y = dy; } }
+    const sub = (l: number, r: number) => (l - r) / (2 * Math.max(l - best, r - best, 1e-5));
+    return [(X + sub(cost(X - 1, Y), cost(X + 1, Y))) * K, (Y + sub(cost(X, Y - 1), cost(X, Y + 1))) * K];
+  }
+}
+const nearest = <T extends { x: number; y: number }>(l: T[], p: { x: number; y: number }, reach: number): T | undefined => l.map((b) => [Math.hypot(b.x - p.x, b.y - p.y), b] as const).filter(([d]) => d < reach).sort((a, b) => a[0] - b[0])[0]?.[1];
+/** How bright a lamp is: the darkest of the three colours, in the middle and around it. SPOTS in shaders.ts looks for it in the same way */
+function disc({ w, h, d }: Lin, x: number, y: number, r: number): number {
+  let s = 0;
+  for (let k = 0; k < 9; k++) {
+    const u = Math.floor(x + (k ? Math.cos(k * 0.7854) * r * 0.7 : 0)), v = Math.floor(y + (k ? Math.sin(k * 0.7854) * r * 0.7 : 0)), i = (v * w + u) * 3;
+    if (u >= 0 && v >= 0 && u < w && v < h) s += Math.min(d[i], d[i + 1], d[i + 2]) / 9;
+  }
+  return s;
+}
+/** The middle of its brightest part */
+function core({ w, h, d }: Lin, x: number, y: number, R: number, bright: number): [number, number] {
+  for (let n = 0; n < 4; n++) {
+    let s = 0, X = 0, Y = 0;
+    for (let v = Math.max(0, Math.floor(y - R)); v < Math.min(h, y + R); v++) for (let u = Math.max(0, Math.floor(x - R)); u < Math.min(w, x + R); u++) { const i = (v * w + u) * 3, k = smooth(0.7, 0.95, Math.min(d[i], d[i + 1], d[i + 2]) / bright); s += k; X += k * (u + 0.5); Y += k * (v + 0.5); }
+    if (s > 0) { x = X / s; y = Y / s; }
+  }
+  return [x, y];
 }
 
 /** How much of the light goes from a pixel: something else that is blown out stays */
@@ -416,22 +521,33 @@ function shrink(img: Lin): Lin & { k: number } {
 export const lampsOf = (img: Lin): Lamp[] => { const s = shrink(img); return new Frame(s).bulbs.map((b) => ({ x: b.x * s.k, y: b.y * s.k, r: b.r * s.k })); };
 /** How much of a photo with lamps this is, 0..1 */
 export const lampsIn = (img: Lin) => new Frame(shrink(img)).any;
+/** How sure the rays of strong lamps in a photo are light of the lens, 0..1; not when much of it lies on people */
+export function starry(img: Lin, people: Uint8Array): number {
+  const s = shrink(img), stars = new Frame(s).stars(s.d, 0), proof = Math.max(0, ...stars.map((o) => o.s.proof));
+  return proof && clear(smearLight(img, [], [], proof), people) ? proof : 0;
+}
+function clear(f: Float32Array | null, people: Uint8Array): boolean {
+  let all = 0, kept = 0;
+  if (f) for (let i = 0; i < people.length; i++) { all += f[i * 3 + 1]; kept += (f[i * 3 + 1] * people[i]) / 255; }
+  return kept < all * 0.2;
+}
 /** Directions of a smeared lens in a photo the viewfinder has not seen; none when much of that light lies on people */
 export function smearIn(img: Lin, people: Uint8Array): number[] {
   const lens = new LensLight();
   lens.update(shrink(img), Infinity);
-  const th = lens.drifts.filter((d) => d.sure > 0.5).map((d) => d.th), f = th.length ? smearLight(img, th) : null;
-  let all = 0, kept = 0;
-  if (f) for (let i = 0; i < people.length; i++) { all += f[i * 3 + 1]; kept += (f[i * 3 + 1] * people[i]) / 255; }
-  return kept < all * 0.2 ? th : [];
+  const th = lens.drifts.filter((d) => d.sure > 0.5).map((d) => d.th);
+  return th.length && clear(smearLight(img, th), people) ? th : [];
 }
 /** The light of the streaks in a photo whose directions the viewfinder has already proven, at the size of the photo */
-export function smearLight(img: Lin, th: number[], out: Far[] = []): Float32Array | null {
+export function smearLight(img: Lin, th: number[], out: Far[] = [], star = 0): Float32Array | null {
   const s = shrink(img), { w, h, k } = s, f = new Frame(s), drifts = th.map((a) => ({ th: a, sure: 1, proof: 1 })), edge = out.map((t) => far(t, w, h));
   f.without(edge);
   const own = [...f.trails(drifts), ...edge], all = [...own, ...f.strangers(drifts, own)];
-  if (!all.length) return null;
-  const l = f.light(all), full = new Float32Array(img.d.length);
+  const beams = all.length ? f.light(all) : null, bare = beams ? without(s.d, beams) : s.d, stars = star ? f.stars(bare, star) : [];
+  if (!beams && !stars.length) return null;
+  const l = beams ?? new Float32Array(s.d.length);
+  for (const o of stars) shine(l, { w, h, d: bare }, o.l, o.s);
+  const full = new Float32Array(img.d.length);
   for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) {
     const u = Math.min(w - 1.001, Math.max(0, (x + 0.5) / k - 0.5)), v = Math.min(h - 1.001, Math.max(0, (y + 0.5) / k - 0.5)), i = (v | 0) * w + (u | 0), a = u % 1, b = v % 1;
     for (let q = 0; q < 3; q++) full[(y * img.w + x) * 3 + q] = (l[i * 3 + q] * (1 - a) + l[i * 3 + 3 + q] * a) * (1 - b) + (l[(i + w) * 3 + q] * (1 - a) + l[(i + w) * 3 + 3 + q] * a) * b;

@@ -1,5 +1,7 @@
 // GLSL of the photo graph. All light maths (flare subtraction, exposure, glow) happens in linear light.
 
+import { GLARES, TILE_H, TILE_W } from './smear';
+
 const HEAD = `#version 300 es
 precision highp float;
 precision highp sampler3D;
@@ -283,10 +285,60 @@ void main(){
   bool rim = b.x==0||b.y==0||b.x==N-1||b.y==N-1;
   vec2 f = rim ? vec2(0.) : vec2(sub(at(b-ivec2(1,0)),at(b),at(b+ivec2(1,0))), sub(at(b-ivec2(0,1)),at(b),at(b+ivec2(0,1))));
   o = vec4((vec2(b)+f)/float(N-1), rim ? 0. : 1.-smoothstep(.55,.85,at(b)/max(sum/float(N*N),1e-4)), 1.); }`;
+/** Where the lamps of the search are in this frame: the shift says about where, the brightest disc there says exactly. One pixel for each: how far beside, shares of SPOT long sides, and whether it is there: 1 yes, .5 it is outside the frame, 0 no */
+const SPOT = 0.13;
+export const SPOTS = `${HEAD}
+uniform sampler2D uView, uShift; uniform vec4 uGlare[${GLARES}], uBright[${GLARES}], uMove; uniform vec2 uPx, uTiny;
+float low(vec2 p){ vec3 c = toLin(texture(uView,p).rgb); return p==clamp(p,0.,1.) ? min(c.r,min(c.g,c.b)) : 0.; }
+void main(){
+  int n = int(gl_FragCoord.x); vec4 l = uGlare[n], b = uBright[n]; vec2 D = max(1./uPx.x,1./uPx.y)*uPx;
+  vec3 m = texelFetch(uShift,ivec2(0),0).rgb; vec2 from = (l.xy-(m.xy*2.-1.)*float(${REACH})*uTiny-uMove.xy)/uMove.zw, p = from;
+  float R = mix(.09,.03,m.z), top = -1., is = 0.;
+  if(b.y>0.) for(int j=-12;j<=12;j++) for(int i=-12;i<=12;i++){
+    vec2 e = vec2(i,j)/12.; float s = low(from+e*R*D)/9.;
+    for(int k=1;k<9;k++) s += low(from+(e*R+vec2(cos(float(k)*.7854),sin(float(k)*.7854))*b.x*.7)*D)/9.;
+    if(s-dot(e,e)*b.y*.12>top){ top = s-dot(e,e)*b.y*.12; is = s; p = from+e*R*D; }
+  }
+  bool found = b.y>0. && is>b.y*mix(.88,.6,m.z); // after a jerk only the lamp itself will do, not the root of its streak
+  if(found) for(int k=0;k<4;k++){
+    vec2 s = vec2(0.); float t = 0.;
+    for(int j=-8;j<=8;j++) for(int i=-8;i<=8;i++){ vec2 e = vec2(i,j)/8.; float w = smoothstep(.7,.95,low(p+e*l.w*D)/is); s += e*w; t += w; }
+    if(t>0.) p += s/t*l.w*D;
+  }
+  vec2 d = found ? (p-from)/D/${SPOT} : vec2(0.), rim = b.x*2.*D;
+  o = vec4((clamp(d,-1.,1.)*127.+128.)/255., found ? 1. : from==clamp(from,rim,1.-rim) ? 0. : .5, 1.); }`;
+/** The light of the lens in this frame, square roots: every lamp has its own around it, wherever it is now, and the rest goes where the picture went. Nowhere more than what is brighter there than the picture beside it: no dark streak can come out */
+export const LIGHT = `${HEAD}
+uniform sampler2D uView, uTiles, uSpots, uRest, uShift; uniform vec4 uGlare[${GLARES}], uMove; uniform vec2 uPx, uTiny; uniform float uLamps, uBorder, uScale;
+vec3 at(vec2 p){ return toLin(texture(uView,p).rgb); }
+void low(vec3 c,inout vec3 a,inout vec3 b){ b = min(b,max(a,c)); a = min(a,c); } // the two darkest: a thin dark line beside is not the ground
+vec3 cap(vec3 f,vec3 room){ room = max(room,0.); float e = max(f.r,max(f.g,f.b))*.3+1e-5; vec3 k = (room+e)/(f+e); return min(f*min(1.,min(k.r,min(k.g,k.b))*1.3),room); } // all colours by about the same share: no tint is left
+void main(){
+  vec3 m = texelFetch(uShift,ivec2(0),0).rgb, here = at(v), sum = vec3(0.); vec2 went = (m.xy*2.-1.)*float(${REACH})*uTiny; float D = max(1./uPx.x,1./uPx.y);
+  for(int i=0;i<int(uLamps);i++){
+    vec4 l = uGlare[i]; vec3 s = texelFetch(uSpots,ivec2(i,0),0).rgb;
+    vec2 c = (l.xy-went-uMove.xy)/uMove.zw+(s.xy*255.-128.)/127.*${SPOT}*D*uPx, q = (v-c)/uPx/D; float r = length(q), z = r*uScale/l.z;
+    if(z>=1.||r<1e-4) continue;
+    vec3 f = texture(uTiles,vec2((fract(atan(q.y,q.x)/6.2831853)*${TILE_W}.+.5)/${TILE_W + 1}.,(float(i*${TILE_H})+pow(z,.6666667)*${TILE_H - 1}.+.5)/${TILE_H * GLARES}.)).rgb; f *= f*(s.z>.9 ? 1. : s.z>.4 ? smoothstep(.4,.8,m.z) : 0.);
+    if(max(f.r,max(f.g,f.b))<2e-4) continue;
+    vec3 a = vec3(1.), b = a, a2 = a, b2 = a;
+    for(int k=1;k<7;k++){ float t = min(float(k*k)*.0017+float(k)*.005,r*.27*float(k)), C = cos(t/r), S = sin(t/r); low(at(c+vec2(q.x*C-q.y*S,q.x*S+q.y*C)*D*uPx),a,a2); low(at(c+vec2(q.x*C+q.y*S,q.y*C-q.x*S)*D*uPx),b,b2); }
+    sum = max(sum,cap(f,here-max(a2,b2)));
+  }
+  if(uBorder>0.){
+    vec2 q = v*uMove.zw+uMove.xy+went;
+    vec3 f = texture(uRest,q).rgb; f *= f*m.z*(1.-smoothstep(0.,uMove.z>1.01?.001:.08,distance(q,clamp(q,0.,1.)))); // what has just come in at the side: a streak goes on there
+    if(max(f.r,max(f.g,f.b))>2e-4){
+      vec3 a = vec3(1.), a2 = a;
+      for(int k=0;k<8;k++) for(int j=1;j<4;j++) low(at(v+vec2(cos(float(k)*.7854),sin(float(k)*.7854))*float(j)*.022*D*uPx),a,a2);
+      sum = max(sum,cap(f,here-a2));
+    }
+  }
+  o = vec4(sqrt(sum),1.); }`;
 /** Live viewfinder: one pass on the video frame with look, zebra and focus peaking. */
 export const LIVE = `${HEAD}${LOOK}
 uniform sampler2D uVid, uGlowT; uniform vec4 uCrop; uniform vec2 uPx; uniform vec3 uGain;
-uniform float uMirror, uZebra, uPeak, uTime, uClean, uHold, uCopies; uniform vec2 uOut, uTiny; uniform vec4 uMove, uCopy[8]; uniform sampler2D uSmear, uShift;
+uniform float uMirror, uZebra, uPeak, uTime, uClean, uHold, uCopies; uniform vec2 uOut, uTiny; uniform vec4 uMove, uCopy[8]; uniform sampler2D uLight, uShift;
 float Y(vec2 p){ return dot(texture(uVid,p).rgb, vec3(.3,.59,.11)); }
 void main(){
   vec2 g = vec2(mix(v.x,1.-v.x,uMirror), v.y);
@@ -294,7 +346,7 @@ void main(){
   float many = clamp(length(dFdx(p)/uPx)-1.,0.,1.)*.25; vec2 dx = dFdx(p)*many, dy = dFdy(p)*many; // several pixels of the camera under one of the screen
   vec3 c = toLin((texture(uVid,p-dx-dy).rgb+texture(uVid,p+dx-dy).rgb+texture(uVid,p-dx+dy).rgb+texture(uVid,p+dx+dy).rgb)*.25);
   vec3 m = vec3(0.); vec2 went = vec2(0.);
-  if(uClean+uCopies>0.){ m = texelFetch(uShift,ivec2(0),0).rgb; went = (m.xy*2.-1.)*float(${REACH})*uTiny; } // all was found in an earlier frame
+  if(uCopies>0.){ m = texelFetch(uShift,ivec2(0),0).rgb; went = (m.xy*2.-1.)*float(${REACH})*uTiny; } // all was found in an earlier frame
   if(uMove==vec4(0.,0.,1.,1.)) for(int i=0;i<int(uCopies);i++){ // small copies of the lamps, see mirror.ts: nothing there is brighter than the picture around. They go the other way than the picture
     vec2 at = uCopy[i].xy+went, r = uCopy[i].zw, q = (g-at)/r; float d = dot(q,q);
     if(d>=1.) continue;
@@ -303,8 +355,7 @@ void main(){
     c = mix(min(c,a/n), c, max(smoothstep(.75,1.,d), 1.-m.z));
   }
   if(uClean>0.){ // the light of a smeared lens, see without() in smear.ts
-    vec2 q = g*uMove.zw+uMove.xy+went; // it goes where the picture went
-    vec3 f = texture(uSmear,q).rgb; f *= f*m.z*(1.-smoothstep(0.,uMove.z>1.01?.001:.08,distance(q,clamp(q,0.,1.)))); // what has just come in at the side: a streak goes on there
+    vec3 f = texture(uLight,g).rgb; f *= f;
     float k = 1.-smoothstep(.93,1.,min(c.r,min(c.g,c.b)))*(1.-smoothstep(.1,.3,max(f.r,max(f.g,f.b))));
     c = max(c-f*k, c*.2);
   }

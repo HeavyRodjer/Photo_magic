@@ -9,7 +9,7 @@ export type EraseOp =
   | { kind: 'brush'; pts: number[]; r: number }
   | { kind: 'haze'; /** the thin veil that the found streaks leave around themselves */ auto: true; /** only the noise, for a search in between */ quick?: boolean }
   | { kind: 'spot'; at: [number, number]; r: number; /** mirror copy of a lamp, found by the one-touch cleaning */ auto: true; /** proven by its place alone, any colour: brought down to the picture around it */ plain?: true }
-  | { kind: 'smear'; /** directions the viewfinder has proven, radians: the shot loses the same light that was gone there */ th: number[]; /** streaks of lamps outside the zoomed part */ far?: Far[]; auto: true }
+  | { kind: 'smear'; /** directions the viewfinder has proven, radians: the shot loses the same light that was gone there */ th: number[]; /** how sure the rays of strong lamps are light of the lens, 0..1 */ star?: number; /** streaks of lamps outside the zoomed part */ far?: Far[]; auto: true }
   | { kind: 'ai'; id: string; /** what the one-touch cleaning redrew */ auto?: boolean };
 
 export interface MaskOp {
@@ -33,6 +33,7 @@ export interface FlareParams {
   rev?: number;
   /** Directions of the streaks the viewfinder took away */
   smear?: number[];
+  star?: number;
   far?: Far[];
   /** Light the viewfinder held back because of lamps: before and after */
   held?: [Partial<Grade>, Partial<Grade>];
@@ -75,7 +76,7 @@ export const defaultEdits = (): Edits => ({
 
 /** The part of the edits that makes sense on another photo (no strokes: those are tied to the frame). */
 export type Recipe = Pick<Edits, 'flare' | 'grade' | 'look'>;
-export const recipeOf = (e: Edits): Recipe => structuredClone({ flare: { ...e.flare, wide: undefined, rev: undefined, smear: undefined, far: undefined, held: undefined }, grade: swap(e.grade, e.flare.held?.[1], e.flare.held?.[0]), look: e.look });
+export const recipeOf = (e: Edits): Recipe => structuredClone({ flare: { ...e.flare, wide: undefined, rev: undefined, smear: undefined, star: undefined, far: undefined, held: undefined }, grade: swap(e.grade, e.flare.held?.[1], e.flare.held?.[0]), look: e.look });
 /** One set of values for another; what the user has moved since then stays */
 export const swap = (g: Grade, from: Partial<Grade> = {}, to: Partial<Grade> = {}): Grade => {
   const n = { ...g };
@@ -87,13 +88,13 @@ export const withoutAuto = (e: Edits) => e.erase.filter((o) => !('auto' in o));
 export const withoutSmear = (l: EraseOp[]) => l.filter((o) => o.kind !== 'smear');
 export const applyRecipe = (e: Edits, r: Recipe): Edits => {
   const n = { ...e, ...structuredClone(r), grade: { ...ZERO_GRADE, ...r.grade } }; // older presets lack the newer values
-  n.flare = { ...n.flare, smear: e.flare.smear, far: e.flare.far, held: e.flare.held }; // what the viewfinder saw belongs to the photo
+  n.flare = { ...n.flare, smear: e.flare.smear, star: e.flare.star, far: e.flare.far, held: e.flare.held }; // what the viewfinder saw belongs to the photo
   // Light and colour come from the recipe, also when it has none. The streaks of this photo stay found when the cleaning stays on, and come back when it goes off
   return n.flare.on ? { ...n, flare: { ...n.flare, wide: e.flare.on && e.flare.wide, rev: e.flare.rev, tuned: n.flare.tuned ?? {} } } : { ...n, erase: withoutAuto(e) };
 };
 
 /** Raised when the search has learned to find more: a photo it once found nothing in is searched again */
-export const SEARCH = 5;
+export const SEARCH = 6;
 /** The cleaning is wanted but this photo was not searched yet: a fresh shot, or a pasted recipe */
 export const unclean = (e: Edits) => e.flare.on && (!e.flare.wide || ((e.flare.rev ?? 1) < SEARCH && !e.erase.some((o) => 'auto' in o)));
 
