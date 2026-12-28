@@ -49,7 +49,7 @@ export function CameraView() {
   const [white, setWhite] = useState(false);
   const [blink, setBlink] = useState(0);
   const [note, setNote] = useState<string | null>(null);
-  const [tele, setTele] = useState({ w: 0, h: 0, fps: 0 });
+  const [tele, setTele] = useState({ w: 0, h: 0, fps: 0, ms: 0 });
   const [refused, setRefused] = useState<string[]>([]);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [noGl, setNoGl] = useState(false);
@@ -137,7 +137,13 @@ export function CameraView() {
     if (!cam.stream || !host) return;
     v.srcObject = cam.stream;
     void v.play().catch(() => null);
-    let raf = 0, eng: LiveEngine | null = null, canvas: HTMLCanvasElement, frames = 0, eis: Stabilizer | null = null, t0 = performance.now(), lastTime = -1, tick = 0;
+    let raf = 0, eng: LiveEngine | null = null, canvas: HTMLCanvasElement, frames = 0, eis: Stabilizer | null = null, t0 = performance.now(), lastTime = -1, tick = 0, fresh = true, next = 0, drawn = 0, spent = 0;
+    // The time of a camera stream runs on between its frames: only a new frame is worth drawing
+    const arrived = () => {
+      fresh = true;
+      next = v.requestVideoFrameCallback?.(arrived);
+    };
+    arrived();
     const mount = () => {
       eng?.dispose();
       eng = engine.current = new LiveEngine();
@@ -156,8 +162,10 @@ export function CameraView() {
       raf = requestAnimationFrame(loop);
       if (v.readyState < 2 || document.hidden) return;
       if (eng!.lost) mount();
-      if (v.currentTime === lastTime) return;
+      if (v.currentTime === lastTime || (!fresh && now - drawn < 40)) return; // some browsers forget to call `arrived`
       lastTime = v.currentTime;
+      fresh = false;
+      drawn = now;
       const o = opts.current;
       const r = host.getBoundingClientRect(), k = o.video ? 1920 / Math.max(r.width, r.height, 1) : Math.min(window.devicePixelRatio || 1, 1600 / Math.max(r.width, r.height, 1));
       const n = o.video ? 2 : 1, w = Math.max(2, Math.round((r.width * k) / n) * n), h = Math.max(2, Math.round((r.height * k) / n) * n); // exactly the pixels of the screen, or the browser would blur it; an encoder needs even ones
@@ -169,12 +177,13 @@ export function CameraView() {
       } else eis = null;
       const h2 = eng!.draw(v, crop === o.crop ? o : { ...o, crop }, now, o.hist && tick++ % 4 === 0);
       if (h2) histSink.current?.(h2);
+      spent += performance.now() - now;
       frames++;
       if (now - t0 > 1000) {
-        const fps = Math.round((frames * 1000) / (now - t0));
-        frames = 0;
+        const fps = Math.round((frames * 1000) / (now - t0)), ms = fps < 20 ? Math.round(spent / frames) : 0;
+        frames = spent = 0;
         t0 = now;
-        setTele((p) => (p.fps === fps && p.w === v.videoWidth && p.h === v.videoHeight ? p : { w: v.videoWidth, h: v.videoHeight, fps }));
+        setTele((p) => (p.fps === fps && p.ms === ms && p.w === v.videoWidth && p.h === v.videoHeight ? p : { w: v.videoWidth, h: v.videoHeight, fps, ms }));
       }
     };
     const meta = () => setTele((p) => ({ ...p, w: v.videoWidth, h: v.videoHeight }));
@@ -183,12 +192,13 @@ export function CameraView() {
     raf = requestAnimationFrame(loop);
     return () => {
       cancelAnimationFrame(raf);
+      v.cancelVideoFrameCallback?.(next);
       v.removeEventListener('loadedmetadata', meta);
       v.removeEventListener('resize', meta);
       v.srcObject = null;
       rec.stop();
       eng?.dispose();
-      setTele({ w: 0, h: 0, fps: 0 });
+      setTele({ w: 0, h: 0, fps: 0, ms: 0 });
     };
   }, [cam.stream]);
 
@@ -364,7 +374,7 @@ export function CameraView() {
                 <LevelOverlay roll={roll} />
                 {s.hist && <HistogramView sink={histSink} className="pointer-events-none absolute top-2 left-2 h-12 w-28 rounded-sm bg-black/50" />}
                 <p className="tele pointer-events-none absolute bottom-2 left-2 rounded-sm bg-black/50 px-1.5 py-0.5 text-[11px] text-white/90">
-                  {tele.w}×{tele.h} · {tele.fps || '--'} FPS{digital > 1.01 ? ` · DIGITAL ${digital.toFixed(1)}×` : ''}
+                  {tele.w}×{tele.h} · {tele.fps || '--'} FPS{tele.ms ? ` · ${tele.ms} ms` : ''}{digital > 1.01 ? ` · DIGITAL ${digital.toFixed(1)}×` : ''}
                 </p>
               </>
             )}

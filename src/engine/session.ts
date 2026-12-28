@@ -444,8 +444,12 @@ export class PhotoSession {
     return (await this.export(e, { type: 'image/jpeg', quality: 0.82, takenAt: Date.now(), maxSide: 512 })).blob;
   }
 
-  dispose() {
+  /** Ends the search for streaks; what it returns then is not complete */
+  stop() {
     this.gone.abort();
+  }
+  dispose() {
+    this.stop();
     this.detach();
     this.bmp.close();
     this.proxy.width = this.proxy.height = this.small.width = this.small.height = 0;

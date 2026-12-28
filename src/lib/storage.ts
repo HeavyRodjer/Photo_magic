@@ -232,8 +232,10 @@ const cleaning = new Map<string, Promise<void>>();
 /** The background cleaning of this photo, if it runs right now */
 export const cleaningOf = (id: string) => cleaning.get(id);
 let lastShot = 0, working = false;
+/** The camera is on the screen: no photo is cleaned meanwhile, or the viewfinder of a phone stands still for seconds */
+const shooting = () => !/^#\/(library|edit\/)/.test(window.location.hash);
 /** The next shot, the first thumbnails and an open editor go first */
-const calm = () => !waiting.size && Date.now() - lastShot > 1500 && !window.location.hash.startsWith('#/edit/');
+const calm = () => !shooting() && !waiting.size && Date.now() - lastShot > 1500 && !window.location.hash.startsWith('#/edit/');
 export function queueThumb(id: string) {
   waiting.add(id);
   if (!working) void work();
@@ -250,7 +252,13 @@ async function work() {
 async function develop(id: string) {
   const draw = waiting.delete(id);
   toClean.delete(id);
-  let ses: PhotoSession | null = null, done = () => {};
+  let ses: PhotoSession | null = null, done = () => {}, stopped = false;
+  const stop = () => {
+    if (!shooting()) return;
+    stopped = true;
+    ses?.stop();
+  };
+  window.addEventListener('hashchange', stop);
   try {
     let s = getShot(id);
     if (!s || (!draw && !unclean(s.edits))) return;
@@ -266,7 +274,9 @@ async function develop(id: string) {
     }
     cleaning.set(id, new Promise((r) => (done = r)));
     emit();
-    const was = s.edits, found = await ses.streaks(was).catch(() => was.erase.filter((o) => o.kind === 'smear')), tuned = ses.finish(was, s.source === 'camera');
+    const was = s.edits, found = await ses.streaks(was).catch(() => was.erase.filter((o) => o.kind === 'smear'));
+    if (stopped) return void toClean.add(id); // later, from the start
+    const tuned = ses.finish(was, s.source === 'camera');
     if (getShot(id)?.edits !== was) return; // the user was faster
     const edits: Edits = { ...was, flare: { ...was.flare, wide: true, rev: SEARCH, tuned: tuned ?? was.flare.tuned }, erase: [...withoutSmear(was.erase), ...found], grade: { ...was.grade, ...tuned } };
     const thumb = await ses.thumbnail(edits);
@@ -274,6 +284,7 @@ async function develop(id: string) {
   } catch {
     if (draw) noThumb.add(id); // no thumbnail is better than a crash
   } finally {
+    window.removeEventListener('hashchange', stop);
     cleaning.delete(id);
     done();
     emit();
